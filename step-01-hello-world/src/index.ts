@@ -11,7 +11,8 @@ function createServer() {
   server.registerTool(
     "greet",
     {
-      description: "Return a friendly greeting for the person named.Use when the user asks to greet or say hello to someone.",
+      description:
+        "Return a friendly greeting for the person named. Use when the user asks to greet or say hello to someone.",
       inputSchema: z.object({
         name: z.string().min(1).max(100).describe("The person's name"),
       }),
@@ -40,7 +41,7 @@ function createServer() {
     "get_time",
     {
       description:
-        "Return the current date and time in an optional IANA time zone. Defaults to UTC.Use when the user asks what time or date it is, in any city or time zone.",
+        "Return the current date and time in an optional IANA time zone. Defaults to UTC. Use when the user asks what time or date it is, in any city or time zone.",
       inputSchema: z.object({
         timezone: timeZoneSchema
           .optional()
