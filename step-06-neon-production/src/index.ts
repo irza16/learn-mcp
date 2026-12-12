@@ -11,7 +11,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { MCP_RESOURCE_URL, AUTH_ISSUER_URL } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
 import { consentPage, signInPage } from "./auth-pages";
-import { withDatabaseClient } from "./db/client";
+import { forTenant } from "./db/client";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import {
   businessQueries,
@@ -209,7 +209,7 @@ const compareDesignsInputSchema = z.object({
 
 const compareDesignsOutputSchema = z.object({
   description: z.string(),
-  normalized_org_id: z.literal("demo"),
+  normalized_org_id: z.string(),
   flat_rows: queryRowsSchema,
   normalized_rows: queryRowsSchema,
   differences: z.array(z.object({
@@ -407,7 +407,7 @@ function createServer(context: McpRequestContext) {
         return forbiddenError("the user is no longer a member of this company.");
       }
 
-      const result = await withDatabaseClient((client) =>
+      const result = await forTenant(principal, (client) =>
         client.query(schemaDescriptionSql),
       );
       const output = describeSchemaOutputSchema.parse({
@@ -438,7 +438,7 @@ function createServer(context: McpRequestContext) {
       const query = businessQueries[question as BusinessQuestion];
       const from = `${year}-01-01`;
       const until = `${year}-12-31`;
-      const result = await withDatabaseClient((client) =>
+      const result = await forTenant(principal, (client) =>
         client.query(query.sql, [principal.orgId, from, until, limit]),
       );
       const output = answerBusinessQuestionOutputSchema.parse({
@@ -481,7 +481,7 @@ function createServer(context: McpRequestContext) {
         return forbiddenError("the user is no longer a member of this company.");
       }
 
-      const result = await withDatabaseClient((client) =>
+      const result = await forTenant(principal, (client) =>
         client.query<z.infer<typeof listOrdersRowSchema>>(listOrdersSql, [
           principal.orgId,
           date_from ?? null,
@@ -539,7 +539,7 @@ function createServer(context: McpRequestContext) {
         customer: "best_customers",
       } as const;
       const query = businessQueries[summaryQuestion[group_by]];
-      const result = await withDatabaseClient((client) =>
+      const result = await forTenant(principal, (client) =>
         client.query<Record<string, unknown>>(query.sql, [
           principal.orgId,
           date_from ?? null,
@@ -608,105 +608,93 @@ function createServer(context: McpRequestContext) {
       }
 
       try {
-        const output = await withDatabaseClient(async (client) => {
-          await client.query("BEGIN");
-          try {
-            const customer = await client.query(
-              `SELECT customer_id
-               FROM sales.customers
-               WHERE org_id = $1 AND customer_id = $2
-               FOR KEY SHARE`,
-              [principal.orgId, customer_id],
+        const output = await forTenant(principal, async (client) => {
+          const customer = await client.query(
+            `SELECT customer_id
+             FROM sales.customers
+             WHERE org_id = $1 AND customer_id = $2
+             FOR KEY SHARE`,
+            [principal.orgId, customer_id],
+          );
+          if (customer.rowCount !== 1) {
+            throw new CreateOrderError(
+              "Customer not found in your company. Check customer_id and retry.",
             );
-            if (customer.rowCount !== 1) {
-              throw new CreateOrderError(
-                "Customer not found in your company. Check customer_id and retry.",
-              );
-            }
-
-            const orderId = crypto.randomUUID();
-            await client.query(
-              `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
-               VALUES ($1, $2, $3, CURRENT_DATE)`,
-              [principal.orgId, orderId, customer_id],
-            );
-
-            const insertedItems: {
-              product_id: string;
-              quantity: number;
-              unit_price: string;
-            }[] = [];
-            for (const [index, item] of items.entries()) {
-              const product = await client.query<{ unit_price: string }>(
-                `SELECT unit_price::text AS unit_price
-                 FROM sales.products
-                 WHERE org_id = $1 AND product_id = $2
-                 FOR SHARE`,
-                [principal.orgId, item.product_id],
-              );
-              const unitPrice = product.rows[0]?.unit_price;
-              if (unitPrice === undefined) {
-                throw new CreateOrderError(
-                  "A product was not found in your company. Check product_id values and retry.",
-                );
-              }
-
-              await client.query(
-                `INSERT INTO sales.order_items
-                   (org_id, order_id, line_no, product_id, quantity, unit_price)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                [
-                  principal.orgId,
-                  orderId,
-                  index + 1,
-                  item.product_id,
-                  item.quantity,
-                  unitPrice,
-                ],
-              );
-              insertedItems.push({
-                product_id: item.product_id,
-                quantity: item.quantity,
-                unit_price: unitPrice,
-              });
-            }
-
-            const order = await client.query<{
-              order_date: string;
-              total: string;
-            }>(
-              `SELECT orders.order_date::text AS order_date,
-                      coalesce(sum(order_items.quantity * order_items.unit_price), 0::numeric)::text AS total
-               FROM sales.orders AS orders
-               LEFT JOIN sales.order_items AS order_items
-                 ON order_items.org_id = orders.org_id
-                AND order_items.order_id = orders.order_id
-               WHERE orders.org_id = $1 AND orders.order_id = $2
-               GROUP BY orders.order_date`,
-              [principal.orgId, orderId],
-            );
-            const orderRow = order.rows[0];
-            if (!orderRow) {
-              throw new Error("The inserted order could not be read.");
-            }
-
-            const createdOrder = createOrderOutputSchema.parse({
-              order_id: orderId,
-              customer_id,
-              order_date: orderRow.order_date,
-              total: orderRow.total,
-              items: insertedItems,
-            });
-            await client.query("COMMIT");
-            return createdOrder;
-          } catch (error) {
-            try {
-              await client.query("ROLLBACK");
-            } catch (rollbackError) {
-              console.error("Could not roll back create_order transaction.", rollbackError);
-            }
-            throw error;
           }
+
+          const orderId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
+             VALUES ($1, $2, $3, CURRENT_DATE)`,
+            [principal.orgId, orderId, customer_id],
+          );
+
+          const insertedItems: {
+            product_id: string;
+            quantity: number;
+            unit_price: string;
+          }[] = [];
+          for (const [index, item] of items.entries()) {
+            const product = await client.query<{ unit_price: string }>(
+              `SELECT unit_price::text AS unit_price
+               FROM sales.products
+               WHERE org_id = $1 AND product_id = $2
+               FOR SHARE`,
+              [principal.orgId, item.product_id],
+            );
+            const unitPrice = product.rows[0]?.unit_price;
+            if (unitPrice === undefined) {
+              throw new CreateOrderError(
+                "A product was not found in your company. Check product_id values and retry.",
+              );
+            }
+
+            await client.query(
+              `INSERT INTO sales.order_items
+                 (org_id, order_id, line_no, product_id, quantity, unit_price)
+               VALUES ($1, $2, $3, $4, $5, $6)`,
+              [
+                principal.orgId,
+                orderId,
+                index + 1,
+                item.product_id,
+                item.quantity,
+                unitPrice,
+              ],
+            );
+            insertedItems.push({
+              product_id: item.product_id,
+              quantity: item.quantity,
+              unit_price: unitPrice,
+            });
+          }
+
+          const order = await client.query<{
+            order_date: string;
+            total: string;
+          }>(
+            `SELECT orders.order_date::text AS order_date,
+                    coalesce(sum(order_items.quantity * order_items.unit_price), 0::numeric)::text AS total
+             FROM sales.orders AS orders
+             LEFT JOIN sales.order_items AS order_items
+               ON order_items.org_id = orders.org_id
+              AND order_items.order_id = orders.order_id
+             WHERE orders.org_id = $1 AND orders.order_id = $2
+             GROUP BY orders.order_date`,
+            [principal.orgId, orderId],
+          );
+          const orderRow = order.rows[0];
+          if (!orderRow) {
+            throw new Error("The inserted order could not be read.");
+          }
+
+          return createOrderOutputSchema.parse({
+            order_id: orderId,
+            customer_id,
+            order_date: orderRow.order_date,
+            total: orderRow.total,
+            items: insertedItems,
+          });
         });
 
         return {
@@ -733,7 +721,7 @@ function createServer(context: McpRequestContext) {
     {
       title: "Compare flat and normalized sales",
       description:
-        "Use to compare one supported sales question between the original flat staging table and the normalized schema, and inspect any differences caused by data anomalies. The staging table has no tenant ID, so this tool always compares it with normalized demo data (org_id 'demo'), not the signed-in company's records.",
+        "Use to compare one supported sales question between the original flat staging table and this company's normalized records, and inspect differences caused by data anomalies. The staging table is unscoped; normalized results are limited to the signed-in company's tenant.",
       inputSchema: compareDesignsInputSchema,
       outputSchema: compareDesignsOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
@@ -746,11 +734,12 @@ function createServer(context: McpRequestContext) {
       const query = comparisonQueries[question as ComparisonQuestion];
       const from = `${year}-01-01`;
       const until = `${year + 1}-01-01`;
-      const [flatResult, normalizedResult] = await withDatabaseClient(
+      const [flatResult, normalizedResult] = await forTenant(
+        principal,
         async (client) => {
           const flat = await client.query(query.flatSql, [from, until, limit]);
           const normalized = await client.query(query.normalizedSql, [
-            "demo",
+            principal.orgId,
             from,
             until,
             limit,
@@ -765,8 +754,8 @@ function createServer(context: McpRequestContext) {
       );
       const output = compareDesignsOutputSchema.parse({
         description:
-          `Compared ${question} for ${year}. The flat staging table is unscoped; normalized results use org_id 'demo'.`,
-        normalized_org_id: "demo",
+          `Compared ${question} for ${year}. The flat staging table is unscoped; normalized results use your company.`,
+        normalized_org_id: principal.orgId,
         flat_rows: flatResult.rows,
         normalized_rows: normalizedResult.rows,
         differences,

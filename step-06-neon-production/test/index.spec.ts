@@ -66,49 +66,74 @@ async function addMembership(orgId: string, userId: string, suffix: string) {
   ).bind(`membership-${suffix}`, orgId, userId, "admin").run();
 }
 
+async function withTestTenant<T>(
+  orgId: string,
+  callback: (client: Client) => Promise<T>,
+): Promise<T> {
+  const client = databaseClient;
+  if (!client) throw new Error("The integration database is not connected.");
+
+  await client.query("BEGIN");
+  try {
+    await client.query(
+      "SELECT set_config('app.tenant_id', $1, true)",
+      [orgId],
+    );
+    const result = await callback(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      console.error("Could not roll back test tenant transaction.", rollbackError);
+    }
+    throw error;
+  }
+}
+
 async function addSalesFixture(
   orgId: string,
   suffix: string,
   customerId: string,
   email: string,
 ) {
-  const client = databaseClient;
-  if (!client) throw new Error("The integration database is not connected.");
-
-  await client.query(
-    `INSERT INTO sales.categories (org_id, category_id, name) VALUES ($1, $2, $3)`,
-    [orgId, `category-${suffix}`, `Integration Category ${suffix}`],
-  );
-  await client.query(
-    `INSERT INTO sales.products (org_id, product_id, category_id, name, unit_price)
-     VALUES ($1, $2, $3, $4, 100), ($1, $5, $3, $6, 50)`,
-    [
-      orgId,
-      `product-${suffix}`,
-      `category-${suffix}`,
-      `Integration Product ${suffix}`,
-      `unsold-${suffix}`,
-      `Unsold Product ${suffix}`,
-    ],
-  );
-  await client.query(
-    `INSERT INTO sales.customers (org_id, customer_id, name, email, city)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [orgId, customerId, `Customer ${suffix}`, email, `City ${suffix}`],
-  );
-  await client.query(
-    `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
-     VALUES ($1, $2, $3, DATE '2026-03-15'),
-            ($1, $4, $3, DATE '2026-05-20')`,
-    [orgId, `order-${suffix}-1`, customerId, `order-${suffix}-2`],
-  );
-  await client.query(
-    `INSERT INTO sales.order_items
-       (org_id, order_id, line_no, product_id, quantity, unit_price)
-     VALUES ($1, $2, 1, $3, 2, 90),
-            ($1, $4, 1, $3, 4, 110)`,
-    [orgId, `order-${suffix}-1`, `product-${suffix}`, `order-${suffix}-2`],
-  );
+  await withTestTenant(orgId, async (client) => {
+    await client.query(
+      `INSERT INTO sales.categories (org_id, category_id, name) VALUES ($1, $2, $3)`,
+      [orgId, `category-${suffix}`, `Integration Category ${suffix}`],
+    );
+    await client.query(
+      `INSERT INTO sales.products (org_id, product_id, category_id, name, unit_price)
+       VALUES ($1, $2, $3, $4, 100), ($1, $5, $3, $6, 50)`,
+      [
+        orgId,
+        `product-${suffix}`,
+        `category-${suffix}`,
+        `Integration Product ${suffix}`,
+        `unsold-${suffix}`,
+        `Unsold Product ${suffix}`,
+      ],
+    );
+    await client.query(
+      `INSERT INTO sales.customers (org_id, customer_id, name, email, city)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, customerId, `Customer ${suffix}`, email, `City ${suffix}`],
+    );
+    await client.query(
+      `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
+       VALUES ($1, $2, $3, DATE '2026-03-15'),
+              ($1, $4, $3, DATE '2026-05-20')`,
+      [orgId, `order-${suffix}-1`, customerId, `order-${suffix}-2`],
+    );
+    await client.query(
+      `INSERT INTO sales.order_items
+         (org_id, order_id, line_no, product_id, quantity, unit_price)
+       VALUES ($1, $2, 1, $3, 2, 90),
+              ($1, $4, 1, $3, 4, 110)`,
+      [orgId, `order-${suffix}-1`, `product-${suffix}`, `order-${suffix}-2`],
+    );
+  });
 }
 
 beforeAll(async () => {
@@ -126,11 +151,13 @@ beforeAll(async () => {
   });
   await databaseClient.connect();
 
-  const requiredTables = await databaseClient.query(
-    `SELECT count(*)::integer AS count
-     FROM information_schema.tables
-     WHERE table_schema = 'sales'
-       AND table_name IN ('customers', 'categories', 'products', 'orders', 'order_items')`,
+  const requiredTables = await withTestTenant(orgA, (client) =>
+    client.query(
+      `SELECT count(*)::integer AS count
+       FROM information_schema.tables
+       WHERE table_schema = 'sales'
+         AND table_name IN ('customers', 'categories', 'products', 'orders', 'order_items')`,
+    ),
   );
   if (requiredTables.rows[0].count !== 5) {
     throw new Error(
@@ -148,11 +175,13 @@ afterAll(async () => {
 
   if (salesSchemaReady) {
     for (const orgId of [orgA, orgB]) {
-      await databaseClient.query("DELETE FROM sales.order_items WHERE org_id = $1", [orgId]);
-      await databaseClient.query("DELETE FROM sales.orders WHERE org_id = $1", [orgId]);
-      await databaseClient.query("DELETE FROM sales.products WHERE org_id = $1", [orgId]);
-      await databaseClient.query("DELETE FROM sales.customers WHERE org_id = $1", [orgId]);
-      await databaseClient.query("DELETE FROM sales.categories WHERE org_id = $1", [orgId]);
+      await withTestTenant(orgId, async (client) => {
+        await client.query("DELETE FROM sales.order_items WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM sales.orders WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM sales.products WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM sales.customers WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM sales.categories WHERE org_id = $1", [orgId]);
+      });
     }
   }
   await databaseClient.end();
@@ -220,22 +249,24 @@ function getToolErrorMessage(response: ToolCallResult) {
 }
 
 async function getCustomerOrderCounts(customerId: string) {
-  const client = databaseClient;
-  if (!client) throw new Error("The integration database is not connected.");
-
-  const result = await client.query<{ order_count: number; item_count: number }>(
-    `SELECT
-       (SELECT count(*)::integer FROM sales.orders
-        WHERE org_id = $1 AND customer_id = $2) AS order_count,
-       (SELECT count(*)::integer
-        FROM sales.order_items AS items
-        JOIN sales.orders AS orders
-          ON orders.org_id = items.org_id
-         AND orders.order_id = items.order_id
-        WHERE orders.org_id = $1 AND orders.customer_id = $2) AS item_count`,
-    [orgA, customerId],
-  );
-  return result.rows[0];
+  return withTestTenant(orgA, async (client) => {
+    const result = await client.query<{
+      order_count: number;
+      item_count: number;
+    }>(
+      `SELECT
+         (SELECT count(*)::integer FROM sales.orders
+          WHERE org_id = $1 AND customer_id = $2) AS order_count,
+         (SELECT count(*)::integer
+          FROM sales.order_items AS items
+          JOIN sales.orders AS orders
+            ON orders.org_id = items.org_id
+           AND orders.order_id = items.order_id
+          WHERE orders.org_id = $1 AND orders.customer_id = $2) AS item_count`,
+      [orgA, customerId],
+    );
+    return result.rows[0];
+  });
 }
 
 describe("sales data tools", () => {
@@ -294,6 +325,55 @@ describe("sales data tools", () => {
     expect(tables?.find(({ table_name }) => table_name === "order_items")?.foreign_keys.length).toBe(2);
   });
 
+  it("enables forced tenant policies on every business table", async () => {
+    const result = await withTestTenant(orgA, (client) =>
+      client.query<{
+        relname: string;
+        relrowsecurity: boolean;
+        relforcerowsecurity: boolean;
+        policyname: string | null;
+        command: string | null;
+        roles: string[] | null;
+        using_expression: string | null;
+        check_expression: string | null;
+      }>(
+        `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                p.policyname, p.cmd AS command, p.roles,
+                p.qual AS using_expression, p.with_check AS check_expression
+         FROM pg_class AS c
+         JOIN pg_namespace AS n ON n.oid = c.relnamespace
+         LEFT JOIN pg_policies AS p
+           ON p.schemaname = n.nspname
+          AND p.tablename = c.relname
+          AND p.policyname = 'tenant_isolation'
+         WHERE n.nspname = 'sales'
+           AND c.relname = ANY($1)
+         ORDER BY c.relname`,
+        [[
+          "categories",
+          "products",
+          "customers",
+          "orders",
+          "order_items",
+        ]],
+      ),
+    );
+
+    expect(result.rows).toHaveLength(5);
+    for (const table of result.rows) {
+      expect(table.relrowsecurity).toBe(true);
+      expect(table.relforcerowsecurity).toBe(true);
+      expect(table.policyname).toBe("tenant_isolation");
+      expect(table.command).toBe("ALL");
+      expect(table.roles).toEqual(["public"]);
+      expect(table.using_expression).toContain("org_id");
+      expect(table.using_expression).toContain(
+        "current_setting('app.tenant_id'",
+      );
+      expect(table.check_expression).toBe(table.using_expression);
+    }
+  });
+
   it.each(businessQuestions)(
     "returns rows for the fixed %s question against real Postgres",
     async (question) => {
@@ -339,8 +419,8 @@ describe("sales data tools", () => {
       question: "revenue_by_customer_city",
     });
     expect(result.result?.isError).not.toBe(true);
-    expect(result.result?.structuredContent?.normalized_org_id).toBe("demo");
-    expect(result.result?.structuredContent?.description).toContain("org_id 'demo'");
+    expect(result.result?.structuredContent?.normalized_org_id).toBe(orgA);
+    expect(result.result?.structuredContent?.description).toContain("your company");
   });
 });
 
@@ -362,22 +442,22 @@ describe("create_order tool", () => {
       throw new Error("create_order did not return an order_id.");
     }
 
-    const client = databaseClient;
-    if (!client) throw new Error("The integration database is not connected.");
-    const savedItems = await client.query<{
-      customer_id: string;
-      product_id: string;
-      quantity: number;
-      unit_price: string;
-    }>(
-      `SELECT orders.customer_id, items.product_id, items.quantity,
-              items.unit_price::text AS unit_price
-       FROM sales.orders AS orders
-       JOIN sales.order_items AS items
-         ON items.org_id = orders.org_id
-        AND items.order_id = orders.order_id
-       WHERE orders.org_id = $1 AND orders.order_id = $2`,
-      [orgA, orderId],
+    const savedItems = await withTestTenant(orgA, (client) =>
+      client.query<{
+        customer_id: string;
+        product_id: string;
+        quantity: number;
+        unit_price: string;
+      }>(
+        `SELECT orders.customer_id, items.product_id, items.quantity,
+                items.unit_price::text AS unit_price
+         FROM sales.orders AS orders
+         JOIN sales.order_items AS items
+           ON items.org_id = orders.org_id
+          AND items.order_id = orders.order_id
+         WHERE orders.org_id = $1 AND orders.order_id = $2`,
+        [orgA, orderId],
+      ),
     );
     expect(savedItems.rows).toEqual([{
       customer_id: customerId,

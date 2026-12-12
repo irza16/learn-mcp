@@ -1,5 +1,7 @@
 -- Resolve the customer_city update anomaly by keeping the city from each
 -- customer's most recent order (and the highest order_id when dates tie).
+SELECT set_config('app.tenant_id', 'demo', true);
+
 INSERT INTO sales.categories (org_id, category_id, name)
 SELECT DISTINCT
   'demo',
