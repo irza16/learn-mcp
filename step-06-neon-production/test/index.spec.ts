@@ -82,13 +82,13 @@ async function withTestTenant<T>(
     const result = await callback(client);
     await client.query("COMMIT");
     return result;
-  } catch (error) {
+  } catch {
     try {
       await client.query("ROLLBACK");
-    } catch (rollbackError) {
-      console.error("Could not roll back test tenant transaction.", rollbackError);
+    } catch {
+      console.error("Could not roll back test tenant transaction.");
     }
-    throw error;
+    throw new Error("Test database operation failed.");
   }
 }
 
@@ -146,8 +146,8 @@ beforeAll(async () => {
   databaseClient = new Client({
     connectionString: env.HYPERDRIVE.connectionString,
   });
-  databaseClient.on("error", (error: Error) => {
-    console.error("Postgres integration test client error", error);
+  databaseClient.on("error", () => {
+    console.error("Postgres integration test client error.");
   });
   await databaseClient.connect();
 
@@ -486,8 +486,34 @@ describe("create_order tool", () => {
     });
     const after = await getCustomerOrderCounts(customerId);
 
-    expect(getToolErrorMessage(result)).toContain("product_id");
+    expect(getToolErrorMessage(result)).toContain("Resource not found");
     expect(after.order_count).toBe(before.order_count);
+  });
+
+  it("uses the same not-found response for missing and foreign customers", async () => {
+    const foreign = await callTool("create_order", {
+      customer_id: `customer-${suffixB}`,
+      items: [{ product_id: productId, quantity: 1 }],
+    });
+    const missing = await callTool("create_order", {
+      customer_id: `missing-${crypto.randomUUID()}`,
+      items: [{ product_id: productId, quantity: 1 }],
+    });
+
+    expect(foreign.result).toEqual(missing.result);
+  });
+
+  it("uses the same not-found response for missing and foreign products", async () => {
+    const foreign = await callTool("create_order", {
+      customer_id: customerId,
+      items: [{ product_id: `product-${suffixB}`, quantity: 1 }],
+    });
+    const missing = await callTool("create_order", {
+      customer_id: customerId,
+      items: [{ product_id: `missing-${crypto.randomUUID()}`, quantity: 1 }],
+    });
+
+    expect(foreign.result).toEqual(missing.result);
   });
 
   it("rolls back the order header when a later item is invalid", async () => {
@@ -501,7 +527,7 @@ describe("create_order tool", () => {
     });
     const after = await getCustomerOrderCounts(customerId);
 
-    expect(getToolErrorMessage(result)).toContain("product_id");
+    expect(getToolErrorMessage(result)).toContain("Resource not found");
     expect(after).toEqual(before);
   });
 });

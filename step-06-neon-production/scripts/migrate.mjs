@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const { Client } = pg;
+class SafeInputError extends Error {}
+
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -46,7 +48,7 @@ async function getDatabaseUrl() {
     if (code !== "ENOENT") throw error;
   }
 
-  throw new Error(
+  throw new SafeInputError(
     "DATABASE_URL is required; set it in .dev.vars or the environment.",
   );
 }
@@ -76,8 +78,8 @@ async function main() {
   }
 
   const client = new Client({ connectionString: databaseUrl });
-  client.on("error", (error) => {
-    console.error("Postgres migration client error", error);
+  client.on("error", () => {
+    console.error("Postgres migration client error.");
   });
 
   await client.connect();
@@ -99,7 +101,6 @@ async function main() {
 
     for (const filename of migrationFiles) {
       if (appliedFiles.has(filename)) {
-        console.log(`Skipping ${filename} (already applied)`);
         continue;
       }
 
@@ -115,18 +116,17 @@ async function main() {
           [filename],
         );
         await client.query("COMMIT");
-      } catch (error) {
+      } catch {
         try {
           await client.query("ROLLBACK");
-        } catch (rollbackError) {
-          console.error("Could not roll back failed migration", rollbackError);
+        } catch {
+          console.error("Could not roll back failed migration.");
         }
-        throw error;
+        throw new Error("Database migration failed.");
       }
 
       appliedFiles.add(filename);
       appliedCount += 1;
-      console.log(`Applied ${filename}`);
     }
 
     console.log(`Applied ${appliedCount} migration(s).`);
@@ -135,4 +135,10 @@ async function main() {
   }
 }
 
-await main();
+main().catch((error) => {
+  const message = error instanceof SafeInputError
+    ? error.message
+    : "Database migration failed.";
+  console.error(message);
+  process.exitCode = 1;
+});

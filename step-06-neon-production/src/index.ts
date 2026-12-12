@@ -385,6 +385,36 @@ function forbiddenError(message: string) {
   return toolError(`Forbidden (403): ${message}`);
 }
 
+async function safelyHandleAuth(
+  operation: () => Promise<Response>,
+): Promise<Response> {
+  let status = 500;
+  try {
+    const response = await operation();
+    if (response.status < 500) return response;
+    status = response.status;
+  } catch {
+    // Auth providers may include internal database details in failures.
+  }
+  console.error("Authentication request failed.");
+  return Response.json(
+    { message: "Authentication request failed." },
+    { status, headers: { "cache-control": "no-store" } },
+  );
+}
+
+async function safely<T>(
+  fallback: string,
+  operation: () => Promise<T>,
+): Promise<T | ReturnType<typeof toolError>> {
+  try {
+    return await operation();
+  } catch {
+    console.error("MCP data request failed.");
+    return toolError(fallback);
+  }
+}
+
 function createServer(context: McpRequestContext) {
   const principal = getPrincipal(context.authInfo);
   const server = new McpServer({
@@ -402,22 +432,28 @@ function createServer(context: McpRequestContext) {
       outputSchema: describeSchemaOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async () => {
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
+    async () =>
+      safely(
+        "Could not describe the sales schema.",
+        async () => {
+          if (await getCurrentRole(principal) === null) {
+            return forbiddenError(
+              "the user is no longer a member of this company.",
+            );
+          }
 
-      const result = await forTenant(principal, (client) =>
-        client.query(schemaDescriptionSql),
-      );
-      const output = describeSchemaOutputSchema.parse({
-        tables: result.rows,
-      });
-      return {
-        content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    },
+          const result = await forTenant(principal, (client) =>
+            client.query(schemaDescriptionSql),
+          );
+          const output = describeSchemaOutputSchema.parse({
+            tables: result.rows,
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
   );
 
   server.registerTool(
@@ -430,29 +466,35 @@ function createServer(context: McpRequestContext) {
       outputSchema: answerBusinessQuestionOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async ({ question, limit, year }) => {
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
+    async ({ question, limit, year }) =>
+      safely(
+        "Could not answer the sales question.",
+        async () => {
+          if (await getCurrentRole(principal) === null) {
+            return forbiddenError(
+              "the user is no longer a member of this company.",
+            );
+          }
 
-      const query = businessQueries[question as BusinessQuestion];
-      const from = `${year}-01-01`;
-      const until = `${year}-12-31`;
-      const result = await forTenant(principal, (client) =>
-        client.query(query.sql, [principal.orgId, from, until, limit]),
-      );
-      const output = answerBusinessQuestionOutputSchema.parse({
-        description: `${query.description} Year: ${year}.`,
-        rows: result.rows,
-      });
-      return {
-        content: [{
-          type: "text",
-          text: `${output.description}\n${JSON.stringify(output.rows, null, 2)}`,
-        }],
-        structuredContent: output,
-      };
-    },
+          const query = businessQueries[question as BusinessQuestion];
+          const from = `${year}-01-01`;
+          const until = `${year}-12-31`;
+          const result = await forTenant(principal, (client) =>
+            client.query(query.sql, [principal.orgId, from, until, limit]),
+          );
+          const output = answerBusinessQuestionOutputSchema.parse({
+            description: `${query.description} Year: ${year}.`,
+            rows: result.rows,
+          });
+          return {
+            content: [{
+              type: "text",
+              text: `${output.description}\n${JSON.stringify(output.rows, null, 2)}`,
+            }],
+            structuredContent: output,
+          };
+        },
+      ),
   );
 
   server.registerTool(
@@ -465,57 +507,63 @@ function createServer(context: McpRequestContext) {
       outputSchema: listOrdersOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async ({ date_from, date_to, customer, product, limit, cursor }) => {
-      let after: ReturnType<typeof decodeOrderCursor> | null = null;
-      if (cursor !== undefined) {
-        try {
-          after = decodeOrderCursor(cursor);
-        } catch {
-          return toolError(
-            "Invalid order cursor. Start again without a cursor.",
+    async ({ date_from, date_to, customer, product, limit, cursor }) =>
+      safely(
+        "Could not list sales orders.",
+        async () => {
+          let after: ReturnType<typeof decodeOrderCursor> | null = null;
+          if (cursor !== undefined) {
+            try {
+              after = decodeOrderCursor(cursor);
+            } catch {
+              return toolError(
+                "Invalid order cursor. Start again without a cursor.",
+              );
+            }
+          }
+
+          if (await getCurrentRole(principal) === null) {
+            return forbiddenError(
+              "the user is no longer a member of this company.",
+            );
+          }
+
+          const result = await forTenant(principal, (client) =>
+            client.query<z.infer<typeof listOrdersRowSchema>>(listOrdersSql, [
+              principal.orgId,
+              date_from ?? null,
+              date_to ?? null,
+              customer ?? null,
+              product ?? null,
+              after?.order_date ?? null,
+              after?.id ?? null,
+              limit + 1,
+            ]),
           );
-        }
-      }
-
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
-
-      const result = await forTenant(principal, (client) =>
-        client.query<z.infer<typeof listOrdersRowSchema>>(listOrdersSql, [
-          principal.orgId,
-          date_from ?? null,
-          date_to ?? null,
-          customer ?? null,
-          product ?? null,
-          after?.order_date ?? null,
-          after?.id ?? null,
-          limit + 1,
-        ]),
-      );
-      const queriedOrders = z.array(listOrdersRowSchema).parse(result.rows);
-      const hasMore = queriedOrders.length > limit;
-      const orders = queriedOrders.slice(0, limit);
-      const lastOrder = orders.at(-1);
-      const output = listOrdersOutputSchema.parse({
-        description:
-          "Orders are sorted by order date descending, then order ID descending.",
-        orders,
-        next_cursor: hasMore && lastOrder
-          ? encodeOrderCursor({
-            order_date: lastOrder.order_date,
-            id: lastOrder.id,
-          })
-          : null,
-      });
-      return {
-        content: [{
-          type: "text",
-          text: `${output.description}\n${JSON.stringify(output.orders, null, 2)}`,
-        }],
-        structuredContent: output,
-      };
-    },
+          const queriedOrders = z.array(listOrdersRowSchema).parse(result.rows);
+          const hasMore = queriedOrders.length > limit;
+          const orders = queriedOrders.slice(0, limit);
+          const lastOrder = orders.at(-1);
+          const output = listOrdersOutputSchema.parse({
+            description:
+              "Orders are sorted by order date descending, then order ID descending.",
+            orders,
+            next_cursor: hasMore && lastOrder
+              ? encodeOrderCursor({
+                order_date: lastOrder.order_date,
+                id: lastOrder.id,
+              })
+              : null,
+          });
+          return {
+            content: [{
+              type: "text",
+              text: `${output.description}\n${JSON.stringify(output.orders, null, 2)}`,
+            }],
+            structuredContent: output,
+          };
+        },
+      ),
   );
 
   server.registerTool(
@@ -528,64 +576,70 @@ function createServer(context: McpRequestContext) {
       outputSchema: getSalesSummaryOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async ({ group_by, date_from, date_to }) => {
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
+    async ({ group_by, date_from, date_to }) =>
+      safely(
+        "Could not summarize sales.",
+        async () => {
+          if (await getCurrentRole(principal) === null) {
+            return forbiddenError(
+              "the user is no longer a member of this company.",
+            );
+          }
 
-      const summaryQuestion = {
-        month: "monthly_revenue",
-        product: "top_products",
-        customer: "best_customers",
-      } as const;
-      const query = businessQueries[summaryQuestion[group_by]];
-      const result = await forTenant(principal, (client) =>
-        client.query<Record<string, unknown>>(query.sql, [
-          principal.orgId,
-          date_from ?? null,
-          date_to ?? null,
-          50,
-        ]),
-      );
-      const rows = result.rows.map((row) => {
-        if (group_by === "month") {
-          const month = String(row.month);
+          const summaryQuestion = {
+            month: "monthly_revenue",
+            product: "top_products",
+            customer: "best_customers",
+          } as const;
+          const query = businessQueries[summaryQuestion[group_by]];
+          const result = await forTenant(principal, (client) =>
+            client.query<Record<string, unknown>>(query.sql, [
+              principal.orgId,
+              date_from ?? null,
+              date_to ?? null,
+              50,
+            ]),
+          );
+          const rows = result.rows.map((row) => {
+            if (group_by === "month") {
+              const month = String(row.month);
+              return {
+                key: month,
+                label: month.slice(0, 7),
+                revenue: String(row.revenue),
+                order_count: Number(row.order_count),
+              };
+            }
+            if (group_by === "product") {
+              return {
+                key: String(row.product_id),
+                label: String(row.product_name),
+                revenue: String(row.revenue),
+                order_count: Number(row.order_count),
+              };
+            }
+            return {
+              key: String(row.customer_id),
+              label: String(row.customer_name),
+              revenue: String(row.revenue),
+              order_count: Number(row.order_count),
+            };
+          });
+          const output = getSalesSummaryOutputSchema.parse({
+            description:
+              `Revenue and distinct order count grouped by ${group_by}.`,
+            group_by,
+            rows,
+          });
           return {
-            key: month,
-            label: month.slice(0, 7),
-            revenue: String(row.revenue),
-            order_count: Number(row.order_count),
+            content: [{
+              type: "text",
+              text: `${output.description}\n${JSON.stringify(output.rows, null, 2)}`,
+            }],
+            structuredContent: output,
           };
-        }
-        if (group_by === "product") {
-          return {
-            key: String(row.product_id),
-            label: String(row.product_name),
-            revenue: String(row.revenue),
-            order_count: Number(row.order_count),
-          };
-        }
-        return {
-          key: String(row.customer_id),
-          label: String(row.customer_name),
-          revenue: String(row.revenue),
-          order_count: Number(row.order_count),
-        };
-      });
-      const output = getSalesSummaryOutputSchema.parse({
-        description:
-          `Revenue and distinct order count grouped by ${group_by}.`,
-        group_by,
-        rows,
-      });
-      return {
-        content: [{
-          type: "text",
-          text: `${output.description}\n${JSON.stringify(output.rows, null, 2)}`,
-        }],
-        structuredContent: output,
-      };
-    },
+        },
+      ),
   );
 
   server.registerTool(
@@ -618,7 +672,7 @@ function createServer(context: McpRequestContext) {
           );
           if (customer.rowCount !== 1) {
             throw new CreateOrderError(
-              "Customer not found in your company. Check customer_id and retry.",
+              "Resource not found in your company. Check the ID and retry.",
             );
           }
 
@@ -645,7 +699,7 @@ function createServer(context: McpRequestContext) {
             const unitPrice = product.rows[0]?.unit_price;
             if (unitPrice === undefined) {
               throw new CreateOrderError(
-                "A product was not found in your company. Check product_id values and retry.",
+                "Resource not found in your company. Check the ID and retry.",
               );
             }
 
@@ -708,7 +762,7 @@ function createServer(context: McpRequestContext) {
         if (error instanceof CreateOrderError) {
           return toolError(error.message);
         }
-        console.error("Could not create sales order.", error);
+        console.error("Could not create sales order.");
         return toolError(
           "Could not confirm order creation. Check whether the order exists before retrying.",
         );
@@ -726,45 +780,55 @@ function createServer(context: McpRequestContext) {
       outputSchema: compareDesignsOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async ({ question, limit, year }) => {
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
+    async ({ question, limit, year }) =>
+      safely(
+        "Could not compare the sales data.",
+        async () => {
+          if (await getCurrentRole(principal) === null) {
+            return forbiddenError(
+              "the user is no longer a member of this company.",
+            );
+          }
 
-      const query = comparisonQueries[question as ComparisonQuestion];
-      const from = `${year}-01-01`;
-      const until = `${year + 1}-01-01`;
-      const [flatResult, normalizedResult] = await forTenant(
-        principal,
-        async (client) => {
-          const flat = await client.query(query.flatSql, [from, until, limit]);
-          const normalized = await client.query(query.normalizedSql, [
-            principal.orgId,
-            from,
-            until,
-            limit,
-          ]);
-          return [flat, normalized] as const;
+          const query = comparisonQueries[question as ComparisonQuestion];
+          const from = `${year}-01-01`;
+          const until = `${year + 1}-01-01`;
+          const [flatResult, normalizedResult] = await forTenant(
+            principal,
+            async (client) => {
+              const flat = await client.query(query.flatSql, [
+                from,
+                until,
+                limit,
+              ]);
+              const normalized = await client.query(query.normalizedSql, [
+                principal.orgId,
+                from,
+                until,
+                limit,
+              ]);
+              return [flat, normalized] as const;
+            },
+          );
+          const differences = compareRows(
+            question as ComparisonQuestion,
+            flatResult.rows,
+            normalizedResult.rows,
+          );
+          const output = compareDesignsOutputSchema.parse({
+            description:
+              `Compared ${question} for ${year}. The flat staging table is unscoped; normalized results use your company.`,
+            normalized_org_id: principal.orgId,
+            flat_rows: flatResult.rows,
+            normalized_rows: normalizedResult.rows,
+            differences,
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
         },
-      );
-      const differences = compareRows(
-        question as ComparisonQuestion,
-        flatResult.rows,
-        normalizedResult.rows,
-      );
-      const output = compareDesignsOutputSchema.parse({
-        description:
-          `Compared ${question} for ${year}. The flat staging table is unscoped; normalized results use your company.`,
-        normalized_org_id: principal.orgId,
-        flat_rows: flatResult.rows,
-        normalized_rows: normalizedResult.rows,
-        differences,
-      });
-      return {
-        content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    },
+      ),
   );
 
   server.registerTool(
@@ -776,23 +840,31 @@ function createServer(context: McpRequestContext) {
       outputSchema: listCompanyMembersOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    async () => {
-      const role = await getCurrentRole(principal);
-      if (role !== "admin" && role !== "owner") {
-        return forbiddenError("only a company admin can list company members.");
-      }
+    async () =>
+      safely(
+        "Could not list company members.",
+        async () => {
+          const role = await getCurrentRole(principal);
+          if (role !== "admin" && role !== "owner") {
+            return forbiddenError(
+              "only a company admin can list company members.",
+            );
+          }
 
-      const result = await env.AUTH_DB.prepare(
-        'SELECT "user"."id" AS "userId", "user"."name", "user"."email", "member"."role" FROM "member" JOIN "user" ON "user"."id" = "member"."userId" WHERE "member"."organizationId" = ? ORDER BY "user"."name"',
-      ).bind(principal.orgId).all<z.infer<typeof companyMemberSchema>>();
-      const members = result.results.map((member) => companyMemberSchema.parse(member));
-      const output = listCompanyMembersOutputSchema.parse({ members });
+          const result = await env.AUTH_DB.prepare(
+            'SELECT "user"."id" AS "userId", "user"."name", "user"."email", "member"."role" FROM "member" JOIN "user" ON "user"."id" = "member"."userId" WHERE "member"."organizationId" = ? ORDER BY "user"."name"',
+          ).bind(principal.orgId).all<z.infer<typeof companyMemberSchema>>();
+          const members = result.results.map((member) =>
+            companyMemberSchema.parse(member)
+          );
+          const output = listCompanyMembersOutputSchema.parse({ members });
 
-      return {
-        content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    },
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
   );
 
   return server;
@@ -807,17 +879,19 @@ export default {
       return htmlResponse(signInPage());
     }
     if (pathname === "/post-login") {
-      return handlePostLogin(request);
+      return safelyHandleAuth(() => handlePostLogin(request));
     }
     if (pathname === "/consent") {
-      return handleConsentPage(request);
+      return safelyHandleAuth(() => handleConsentPage(request));
     }
     if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/")) {
-      return createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET).handler(request);
+      return safelyHandleAuth(() =>
+        createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET).handler(request)
+      );
     }
     if (pathname === "/mcp") {
       const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
-      return requireMcpAuth(auth, async (authenticatedRequest, claims) => {
+      return safelyHandleAuth(() => requireMcpAuth(auth, async (authenticatedRequest, claims) => {
         const userId = claims.sub;
         const orgId = claims.orgId;
         const clientId = claims.azp;
@@ -850,7 +924,7 @@ export default {
         issuer: AUTH_ISSUER_URL,
         resource: MCP_RESOURCE_URL,
         requiredScopes: ["mcp:tools"],
-      })(request);
+      })(request));
     }
     return handler(request, env, ctx);
   },

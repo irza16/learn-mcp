@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const { Client } = pg;
+class SafeInputError extends Error {}
+
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -46,7 +48,7 @@ async function getDatabaseUrl() {
     if (code !== "ENOENT") throw error;
   }
 
-  throw new Error(
+  throw new SafeInputError(
     "DATABASE_URL is required; set it in .dev.vars or the environment.",
   );
 }
@@ -143,16 +145,18 @@ async function setTenant(client, orgId) {
 async function main() {
   const [orgId, ...extraArguments] = process.argv.slice(2);
   if (!orgId || !orgId.trim() || extraArguments.length > 0) {
-    throw new Error("Usage: npm run seed:org -- <my_org_id>");
+    throw new SafeInputError("Usage: npm run seed:org -- <my_org_id>");
   }
   if (orgId === "demo") {
-    throw new Error("Refusing to seed org_id 'demo'; choose your own org id.");
+    throw new SafeInputError(
+      "Refusing to seed the reserved demo company; choose another company.",
+    );
   }
 
   const databaseUrl = await getDatabaseUrl();
   const client = new Client({ connectionString: databaseUrl });
-  client.on("error", (error) => {
-    console.error("Postgres seed client error", error);
+  client.on("error", () => {
+    console.error("Postgres seed client error.");
   });
 
   let connected = false;
@@ -189,9 +193,7 @@ async function main() {
     if (existingOrgData.rows[0].present) {
       await client.query("ROLLBACK");
       transactionOpen = false;
-      console.log(
-        `No data copied: org_id '${orgId}' already has sales data.`,
-      );
+      console.log("No data copied: target company already has sales data.");
       return;
     }
 
@@ -215,7 +217,7 @@ async function main() {
       .map(([table]) => table);
     if (emptyTables.length > 0) {
       throw new Error(
-        `Cannot seed org_id '${orgId}': demo data is missing from ${emptyTables.join(", ")}.`,
+        `Cannot seed: demo data is missing from ${emptyTables.join(", ")}.`,
       );
     }
 
@@ -225,25 +227,31 @@ async function main() {
 
     await setTenant(client, orgId);
     for (const copy of copies) {
-      const result = await client.query(copy.sql, [orgId]);
-      console.log(`Copied ${result.rowCount ?? 0} ${copy.label}.`);
+      await client.query(copy.sql, [orgId]);
+      console.log(`Copied ${copy.label}.`);
     }
 
     await client.query("COMMIT");
     transactionOpen = false;
-    console.log(`Demo sales data copied to org_id '${orgId}'.`);
-  } catch (error) {
+    console.log("Demo sales data copied to target company.");
+  } catch {
     if (transactionOpen) {
       try {
         await client.query("ROLLBACK");
-      } catch (rollbackError) {
-        console.error("Could not roll back failed org seed", rollbackError);
+      } catch {
+        console.error("Could not roll back failed org seed.");
       }
     }
-    throw error;
+    throw new Error("Organization seed failed.");
   } finally {
     if (connected) await client.end();
   }
 }
 
-await main();
+main().catch((error) => {
+  const message = error instanceof SafeInputError
+    ? error.message
+    : "Organization seed failed.";
+  console.error(message);
+  process.exitCode = 1;
+});

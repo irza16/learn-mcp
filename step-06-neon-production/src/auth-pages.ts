@@ -48,7 +48,7 @@ export function signInPage() {
           body: JSON.stringify(body)
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.message || "Sign-in failed.");
+        if (!response.ok) throw new Error("Authentication failed.");
 
         if (action === "create" && oauthQuery) {
           const continuation = await fetch("/api/auth/oauth2/continue", {
@@ -58,7 +58,7 @@ export function signInPage() {
             body: JSON.stringify({ created: true, oauth_query: oauthQuery })
           });
           const next = await continuation.json();
-          if (!continuation.ok) throw new Error(next.message || "Could not continue sign-up.");
+          if (!continuation.ok) throw new Error("Authentication failed.");
           await continueToPostLogin(next.url);
           return;
         }
@@ -71,8 +71,8 @@ export function signInPage() {
         errorField.textContent = action === "create"
           ? "Account created. You are signed in."
           : "You are signed in.";
-      } catch (error) {
-        errorField.textContent = error instanceof Error ? error.message : "The request failed.";
+      } catch {
+        errorField.textContent = "The request failed. Check your details and retry.";
       }
     }
 
@@ -135,11 +135,11 @@ export function consentPage(clientName: string, redirectHost: string, scopes: st
           body: JSON.stringify({ accept, oauth_query: oauthQuery })
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.message || "Could not save your choice.");
+        if (!response.ok) throw new Error("The request failed.");
         if (typeof result.url !== "string") throw new Error("The authorization server returned no continuation URL.");
         location.assign(result.url);
-      } catch (error) {
-        errorField.textContent = error instanceof Error ? error.message : "The request failed.";
+      } catch {
+        errorField.textContent = "The request failed. Retry your choice.";
       }
     }
 

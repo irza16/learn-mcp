@@ -10,8 +10,8 @@ export async function forTenant<T>(
   callback: (client: Client) => Promise<T>,
 ): Promise<T> {
   const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });
-  client.on("error", (error: Error) => {
-    console.error("Neon Postgres client error", error);
+  client.on("error", () => {
+    console.error("Neon Postgres client error.");
   });
 
   try {
@@ -28,8 +28,8 @@ export async function forTenant<T>(
     } catch (error) {
       try {
         await client.query("ROLLBACK");
-      } catch (rollbackError) {
-        console.error("Could not roll back tenant transaction.", rollbackError);
+      } catch {
+        console.error("Could not roll back tenant transaction.");
       }
       throw error;
     }

@@ -6,6 +6,7 @@
     "dev": "wrangler dev",
     "test": "vitest run",
     "test:db": "node --env-file=.env.migrate ./node_modules/vitest/vitest.mjs run --config vitest.db.config.ts",
+    "hyperdrive:check": "node scripts/check-hyperdrive-cache.mjs",
     "deploy": "wrangler deploy",
     "typecheck": "wrangler types && tsc",
     "db:migrate": "node scripts/migrate.mjs",
