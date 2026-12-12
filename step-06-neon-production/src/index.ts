@@ -12,12 +12,14 @@ import { MCP_RESOURCE_URL, AUTH_ISSUER_URL } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
 import { consentPage, signInPage } from "./auth-pages";
 import { withDatabaseClient } from "./db/client";
+import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import {
   businessQueries,
   businessQuestions,
   compareRows,
   comparisonQueries,
   comparisonQuestions,
+  listOrdersSql,
   schemaDescriptionSql,
   type BusinessQuestion,
   type ComparisonQuestion,
@@ -50,6 +52,83 @@ const queryRowsSchema = z.array(z.record(z.string(), z.unknown()));
 const answerBusinessQuestionOutputSchema = z.object({
   description: z.string(),
   rows: queryRowsSchema,
+});
+
+const isoDateSchema = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(date.getTime()) &&
+      date.toISOString().slice(0, 10) === value;
+  }, "Enter a valid calendar date in YYYY-MM-DD format.");
+
+const dateRangeFields = {
+  date_from: isoDateSchema.optional().describe("Inclusive start date (YYYY-MM-DD)."),
+  date_to: isoDateSchema.optional().describe("Inclusive end date (YYYY-MM-DD)."),
+};
+
+function isValidDateRange({
+  date_from,
+  date_to,
+}: {
+  date_from?: string;
+  date_to?: string;
+}) {
+  return date_from === undefined || date_to === undefined ||
+    date_from <= date_to;
+}
+
+const listOrdersInputSchema = z.object({
+  ...dateRangeFields,
+  customer: z.string().trim().min(1).max(120).optional().describe(
+    "Optional case-insensitive partial match against the customer's name.",
+  ),
+  product: z.string().trim().min(1).max(120).optional().describe(
+    "Optional case-insensitive partial match against products on the order.",
+  ),
+  limit: z.number().int().min(1).max(50).default(20).describe(
+    "Maximum orders to return, from 1 to 50. Defaults to 20.",
+  ),
+  cursor: z.string().min(1).max(8192).optional().describe(
+    "Opaque next_cursor from the previous page; omit for the first page.",
+  ),
+}).refine(isValidDateRange, {
+  path: ["date_to"],
+  message: "date_to must be on or after date_from.",
+});
+
+const listOrdersRowSchema = z.object({
+  id: z.string(),
+  order_date: z.string(),
+  customer_name: z.string(),
+  total: z.string(),
+});
+
+const listOrdersOutputSchema = z.object({
+  description: z.string(),
+  orders: z.array(listOrdersRowSchema),
+  next_cursor: z.string().nullable(),
+});
+
+const getSalesSummaryInputSchema = z.object({
+  group_by: z.enum(["month", "product", "customer"]).describe(
+    "Group revenue and distinct order count by calendar month, product, or customer.",
+  ),
+  ...dateRangeFields,
+}).refine(isValidDateRange, {
+  path: ["date_to"],
+  message: "date_to must be on or after date_from.",
+});
+
+const getSalesSummaryOutputSchema = z.object({
+  description: z.string(),
+  group_by: z.enum(["month", "product", "customer"]),
+  rows: z.array(z.object({
+    key: z.string(),
+    label: z.string(),
+    revenue: z.string(),
+    order_count: z.number().int().nonnegative(),
+  })).max(50),
 });
 
 const describeSchemaOutputSchema = z.object({
@@ -258,7 +337,7 @@ function forbiddenError(message: string) {
 function createServer(context: McpRequestContext) {
   const principal = getPrincipal(context.authInfo);
   const server = new McpServer({
-    name: "learn-mcp-step-05",
+    name: "learn-mcp-step-06",
     version: "1.0.0",
   });
 
@@ -307,13 +386,146 @@ function createServer(context: McpRequestContext) {
 
       const query = businessQueries[question as BusinessQuestion];
       const from = `${year}-01-01`;
-      const until = `${year + 1}-01-01`;
+      const until = `${year}-12-31`;
       const result = await withDatabaseClient((client) =>
         client.query(query.sql, [principal.orgId, from, until, limit]),
       );
       const output = answerBusinessQuestionOutputSchema.parse({
         description: `${query.description} Year: ${year}.`,
         rows: result.rows,
+      });
+      return {
+        content: [{
+          type: "text",
+          text: `${output.description}\n${JSON.stringify(output.rows, null, 2)}`,
+        }],
+        structuredContent: output,
+      };
+    },
+  );
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List sales orders",
+      description:
+        "Use when asked to find or browse individual orders, optionally filtered by date, customer name, or product name. Returns a small page of orders with each customer's name and the full order total, newest first. Use get_sales_summary for grouped totals instead.",
+      inputSchema: listOrdersInputSchema,
+      outputSchema: listOrdersOutputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    async ({ date_from, date_to, customer, product, limit, cursor }) => {
+      let after: ReturnType<typeof decodeOrderCursor> | null = null;
+      if (cursor !== undefined) {
+        try {
+          after = decodeOrderCursor(cursor);
+        } catch {
+          return toolError(
+            "Invalid order cursor. Start again without a cursor.",
+          );
+        }
+      }
+
+      if (await getCurrentRole(principal) === null) {
+        return forbiddenError("the user is no longer a member of this company.");
+      }
+
+      const result = await withDatabaseClient((client) =>
+        client.query<z.infer<typeof listOrdersRowSchema>>(listOrdersSql, [
+          principal.orgId,
+          date_from ?? null,
+          date_to ?? null,
+          customer ?? null,
+          product ?? null,
+          after?.order_date ?? null,
+          after?.id ?? null,
+          limit + 1,
+        ]),
+      );
+      const queriedOrders = z.array(listOrdersRowSchema).parse(result.rows);
+      const hasMore = queriedOrders.length > limit;
+      const orders = queriedOrders.slice(0, limit);
+      const lastOrder = orders.at(-1);
+      const output = listOrdersOutputSchema.parse({
+        description:
+          "Orders are sorted by order date descending, then order ID descending.",
+        orders,
+        next_cursor: hasMore && lastOrder
+          ? encodeOrderCursor({
+            order_date: lastOrder.order_date,
+            id: lastOrder.id,
+          })
+          : null,
+      });
+      return {
+        content: [{
+          type: "text",
+          text: `${output.description}\n${JSON.stringify(output.orders, null, 2)}`,
+        }],
+        structuredContent: output,
+      };
+    },
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Summarize sales",
+      description:
+        "Use for compact revenue and distinct order-count totals grouped by month, product, or customer, optionally within an inclusive date range. Returns at most 50 groups. Use list_orders when individual order records are needed.",
+      inputSchema: getSalesSummaryInputSchema,
+      outputSchema: getSalesSummaryOutputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    async ({ group_by, date_from, date_to }) => {
+      if (await getCurrentRole(principal) === null) {
+        return forbiddenError("the user is no longer a member of this company.");
+      }
+
+      const summaryQuestion = {
+        month: "monthly_revenue",
+        product: "top_products",
+        customer: "best_customers",
+      } as const;
+      const query = businessQueries[summaryQuestion[group_by]];
+      const result = await withDatabaseClient((client) =>
+        client.query<Record<string, unknown>>(query.sql, [
+          principal.orgId,
+          date_from ?? null,
+          date_to ?? null,
+          50,
+        ]),
+      );
+      const rows = result.rows.map((row) => {
+        if (group_by === "month") {
+          const month = String(row.month);
+          return {
+            key: month,
+            label: month.slice(0, 7),
+            revenue: String(row.revenue),
+            order_count: Number(row.order_count),
+          };
+        }
+        if (group_by === "product") {
+          return {
+            key: String(row.product_id),
+            label: String(row.product_name),
+            revenue: String(row.revenue),
+            order_count: Number(row.order_count),
+          };
+        }
+        return {
+          key: String(row.customer_id),
+          label: String(row.customer_name),
+          revenue: String(row.revenue),
+          order_count: Number(row.order_count),
+        };
+      });
+      const output = getSalesSummaryOutputSchema.parse({
+        description:
+          `Revenue and distinct order count grouped by ${group_by}.`,
+        group_by,
+        rows,
       });
       return {
         content: [{

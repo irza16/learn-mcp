@@ -23,14 +23,15 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
     description: "Monthly revenue for the selected year.",
     sql: `
       SELECT date_trunc('month', orders.order_date)::date AS month,
-             sum(items.quantity * items.unit_price) AS revenue
+             sum(items.quantity * items.unit_price) AS revenue,
+             count(DISTINCT orders.order_id) AS order_count
       FROM sales.orders AS orders
       JOIN sales.order_items AS items
         ON items.org_id = orders.org_id
        AND items.order_id = orders.order_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY month
       ORDER BY month
       LIMIT $4
@@ -41,7 +42,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
     sql: `
       SELECT products.product_id, products.name AS product_name,
              sum(items.quantity) AS units_sold,
-             sum(items.quantity * items.unit_price) AS revenue
+             sum(items.quantity * items.unit_price) AS revenue,
+             count(DISTINCT orders.order_id) AS order_count
       FROM sales.orders AS orders
       JOIN sales.order_items AS items
         ON items.org_id = orders.org_id
@@ -50,8 +52,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON products.org_id = items.org_id
        AND products.product_id = items.product_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY products.product_id, products.name
       ORDER BY units_sold DESC, revenue DESC, product_name
       LIMIT $4
@@ -72,8 +74,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON items.org_id = orders.org_id
        AND items.order_id = orders.order_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY customers.customer_id, customers.name, customers.email
       ORDER BY revenue DESC, order_count DESC, customer_name
       LIMIT $4
@@ -95,8 +97,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON categories.org_id = products.org_id
        AND categories.category_id = products.category_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY categories.category_id, categories.name
       ORDER BY revenue DESC, category_name
       LIMIT $4
@@ -109,8 +111,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
              count(*) AS order_count
       FROM sales.orders AS orders
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY month
       ORDER BY month
       LIMIT $4
@@ -127,8 +129,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
           ON items.org_id = orders.org_id
          AND items.order_id = orders.order_id
         WHERE orders.org_id = $1
-          AND orders.order_date >= $2
-          AND orders.order_date < $3
+          AND ($2::date IS NULL OR orders.order_date >= $2::date)
+          AND ($3::date IS NULL OR orders.order_date <= $3::date)
         GROUP BY orders.order_id
       )
       SELECT count(*) AS order_count,
@@ -150,8 +152,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON items.org_id = orders.org_id
        AND items.order_id = orders.order_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY customers.city
       ORDER BY revenue DESC, order_count DESC, customers.city
       LIMIT $4
@@ -169,8 +171,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
           ON orders.org_id = items.org_id
          AND orders.order_id = items.order_id
         WHERE orders.org_id = $1
-          AND orders.order_date >= $2
-          AND orders.order_date < $3
+          AND ($2::date IS NULL OR orders.order_date >= $2::date)
+          AND ($3::date IS NULL OR orders.order_date <= $3::date)
         GROUP BY items.org_id, items.product_id
       )
       SELECT products.product_id, products.name AS product_name,
@@ -200,8 +202,8 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON items.org_id = orders.org_id
        AND items.order_id = orders.order_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY customers.customer_id, customers.name, customers.email
       HAVING count(DISTINCT orders.order_id) > 1
       ORDER BY order_count DESC, revenue DESC, customer_name
@@ -222,14 +224,53 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
         ON items.org_id = orders.org_id
        AND items.order_id = orders.order_id
       WHERE orders.org_id = $1
-        AND orders.order_date >= $2
-        AND orders.order_date < $3
+        AND ($2::date IS NULL OR orders.order_date >= $2::date)
+        AND ($3::date IS NULL OR orders.order_date <= $3::date)
       GROUP BY customers.customer_id, customers.name, customers.email, customers.city
       ORDER BY revenue DESC, customer_name
       LIMIT $4
     `,
   },
 };
+
+export const listOrdersSql = `
+  SELECT orders.order_id AS id,
+         orders.order_date::text AS order_date,
+         customers.name AS customer_name,
+         coalesce(sum(items.quantity * items.unit_price), 0::numeric)::text AS total
+  FROM sales.orders AS orders
+  JOIN sales.customers AS customers
+    ON customers.org_id = orders.org_id
+   AND customers.customer_id = orders.customer_id
+  LEFT JOIN sales.order_items AS items
+    ON items.org_id = orders.org_id
+   AND items.order_id = orders.order_id
+  WHERE orders.org_id = $1
+    AND ($2::date IS NULL OR orders.order_date >= $2::date)
+    AND ($3::date IS NULL OR orders.order_date <= $3::date)
+    AND ($4::text IS NULL OR customers.name ILIKE '%' || $4::text || '%')
+    AND (
+      $5::text IS NULL
+      OR EXISTS (
+        SELECT 1
+        FROM sales.order_items AS matching_items
+        JOIN sales.products AS matching_products
+          ON matching_products.org_id = matching_items.org_id
+         AND matching_products.product_id = matching_items.product_id
+        WHERE matching_items.org_id = orders.org_id
+          AND matching_items.order_id = orders.order_id
+          AND matching_products.name ILIKE '%' || $5::text || '%'
+      )
+    )
+    AND (
+      $6::date IS NULL
+      OR orders.order_date < $6::date
+      OR (orders.order_date = $6::date AND orders.order_id < $7::text)
+    )
+  GROUP BY orders.order_id, orders.order_date, customers.name
+  ORDER BY orders.order_date DESC, orders.order_id DESC
+  LIMIT $8
+`;
 
 export const schemaDescriptionSql = `
   SELECT columns.table_name,

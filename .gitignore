@@ -13,8 +13,10 @@ coverage/
 .dev.vars.*
 !.dev.vars.example
 .env
+.env.migrate
 .env.*
 !.env.example
+!.env.migrate.example
 
 # OS and editor clutter
 .DS_Store

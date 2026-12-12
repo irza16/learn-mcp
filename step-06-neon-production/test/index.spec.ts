@@ -111,13 +111,9 @@ beforeAll(async () => {
   tokenA = await createAccessToken(userA, orgA);
   tokenB = await createAccessToken(userB, orgB);
 
-  if (!env.DATABASE_URL) {
-    throw new Error(
-      "Set DATABASE_URL in .dev.vars to a dedicated, migrated Postgres test database before running these integration tests.",
-    );
-  }
-
-  databaseClient = new Client({ connectionString: env.DATABASE_URL });
+  databaseClient = new Client({
+    connectionString: env.HYPERDRIVE.connectionString,
+  });
   databaseClient.on("error", (error: Error) => {
     console.error("Postgres integration test client error", error);
   });
