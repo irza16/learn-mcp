@@ -125,19 +125,21 @@ Walk me through normalizing the flat table one form at a time. For 1NF, 2NF and 
 **6. Add the read-only tools.**
 
 ```text
-Add three read-only tools, each scoped to the signed-in user's company: describe_schema (tables, columns and keys), answer_business_question (an enum of ten named questions such as monthly_revenue and top_products, each a fixed parameterized query) and compare_designs (runs one question against staging.flat_sales and the normalized tables and reports the differences and anomalies). Never accept SQL from the model. Set readOnlyHint and write descriptions that tell the model when to use each tool.
+Add three read-only tools. describe_schema requires sign-in and returns the sales tables, columns and keys. answer_business_question accepts one of ten named questions and runs its fixed parameterized query for the signed-in user's active company. compare_designs is limited to best_customers, revenue_by_customer_city and top_products; staging has no org_id, so compare it only with normalized demo data (org_id 'demo') and say so in the result. Put the reviewed business queries in src/queries.ts. Never accept SQL from the model. Give every tool readOnlyHint and a description that tells the model when to use it. Remove the old KV notes tools and NOTES binding.
 ```
 
 **7. Deploy and test.**
 
 ```text
-Apply the migrations to a fresh Neon branch, set the secret, deploy, and give me prompts to try in Claude and ChatGPT: one that asks the model to explain the schema, three business questions, and one that asks why the old spreadsheet gave a customer two different cities.
+Apply the migrations to a fresh Neon branch, set the secret, deploy only when I ask, and give me prompts to try in Claude and ChatGPT: one that asks the model to explain the schema, three business questions, and one that asks why the old spreadsheet gave a customer two different cities.
 ```
 
 ## Testing targets
 
 - claude.ai and Claude Desktop (primary)
 - ChatGPT (custom MCP server)
+
+The Vitest integration tests use real Postgres. Before running them, point `DATABASE_URL` in `.dev.vars` at a dedicated test database or Neon branch—not a production or grading database—and run `npm run db:migrate` there to create the staging and sales tables plus demo data. Then run `npm test`. The tests add rows for two temporary organizations and remove them afterward; `compare_designs` reads the `demo` fixture. Do not deploy to test these tools.
 
 ## Practice questions
 
