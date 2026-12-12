@@ -23,7 +23,14 @@ type ToolCallResult = {
     content?: { text?: string }[];
     isError?: boolean;
     structuredContent?: Record<string, unknown>;
-    tools?: { name: string; annotations?: { readOnlyHint?: boolean } }[];
+    tools?: {
+      name: string;
+      annotations?: {
+        readOnlyHint?: boolean;
+        destructiveHint?: boolean;
+        idempotentHint?: boolean;
+      };
+    }[];
   };
   error?: { message?: string };
 };
@@ -204,8 +211,35 @@ async function callTool(
   return callMcp("tools/call", { name, arguments: args }, token);
 }
 
+function getToolErrorMessage(response: ToolCallResult) {
+  return [
+    response.error?.message,
+    ...(response.result?.content ?? []).map(({ text }) => text),
+  ].filter((message): message is string => typeof message === "string")
+    .join("\n");
+}
+
+async function getCustomerOrderCounts(customerId: string) {
+  const client = databaseClient;
+  if (!client) throw new Error("The integration database is not connected.");
+
+  const result = await client.query<{ order_count: number; item_count: number }>(
+    `SELECT
+       (SELECT count(*)::integer FROM sales.orders
+        WHERE org_id = $1 AND customer_id = $2) AS order_count,
+       (SELECT count(*)::integer
+        FROM sales.order_items AS items
+        JOIN sales.orders AS orders
+          ON orders.org_id = items.org_id
+         AND orders.order_id = items.order_id
+        WHERE orders.org_id = $1 AND orders.customer_id = $2) AS item_count`,
+    [orgA, customerId],
+  );
+  return result.rows[0];
+}
+
 describe("sales data tools", () => {
-  it("registers three read-only tools and no legacy note tools", async () => {
+  it("registers the sales tools and no legacy note tools", async () => {
     const response = await callMcp("tools/list");
     const tools = response.result?.tools;
 
@@ -214,17 +248,33 @@ describe("sales data tools", () => {
         "describe_schema",
         "answer_business_question",
         "compare_designs",
+        "list_orders",
+        "get_sales_summary",
+        "create_order",
       ]),
     );
     const names = tools?.map(({ name }) => name) ?? [];
     for (const obsoleteName of ["list_notes", "get_note", "create_note", "delete_note"]) {
       expect(names).not.toContain(obsoleteName);
     }
+    const readOnlyTools = [
+      "describe_schema",
+      "answer_business_question",
+      "compare_designs",
+      "list_orders",
+      "get_sales_summary",
+    ];
     for (const tool of tools ?? []) {
-      if (["describe_schema", "answer_business_question", "compare_designs"].includes(tool.name)) {
+      if (readOnlyTools.includes(tool.name)) {
         expect(tool.annotations?.readOnlyHint).toBe(true);
       }
     }
+    expect(tools?.find(({ name }) => name === "create_order")?.annotations)
+      .toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      });
   });
 
   it("describes only the five sales tables with their keys and relationships", async () => {
@@ -291,6 +341,88 @@ describe("sales data tools", () => {
     expect(result.result?.isError).not.toBe(true);
     expect(result.result?.structuredContent?.normalized_org_id).toBe("demo");
     expect(result.result?.structuredContent?.description).toContain("org_id 'demo'");
+  });
+});
+
+describe("create_order tool", () => {
+  const customerId = `customer-${suffixA}`;
+  const productId = `product-${suffixA}`;
+
+  it("creates an order using the current product price", async () => {
+    const result = await callTool("create_order", {
+      customer_id: customerId,
+      items: [{ product_id: productId, quantity: 3 }],
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.result?.isError).not.toBe(true);
+
+    const orderId = result.result?.structuredContent?.order_id;
+    expect(typeof orderId).toBe("string");
+    if (typeof orderId !== "string") {
+      throw new Error("create_order did not return an order_id.");
+    }
+
+    const client = databaseClient;
+    if (!client) throw new Error("The integration database is not connected.");
+    const savedItems = await client.query<{
+      customer_id: string;
+      product_id: string;
+      quantity: number;
+      unit_price: string;
+    }>(
+      `SELECT orders.customer_id, items.product_id, items.quantity,
+              items.unit_price::text AS unit_price
+       FROM sales.orders AS orders
+       JOIN sales.order_items AS items
+         ON items.org_id = orders.org_id
+        AND items.order_id = orders.order_id
+       WHERE orders.org_id = $1 AND orders.order_id = $2`,
+      [orgA, orderId],
+    );
+    expect(savedItems.rows).toEqual([{
+      customer_id: customerId,
+      product_id: productId,
+      quantity: 3,
+      unit_price: "100.00",
+    }]);
+  });
+
+  it("rejects a quantity outside the allowed range", async () => {
+    const result = await callTool("create_order", {
+      customer_id: customerId,
+      items: [{ product_id: productId, quantity: 0 }],
+    });
+
+    expect(getToolErrorMessage(result)).toContain(
+      "quantity must be an integer from 1 to 1000",
+    );
+  });
+
+  it("reports an unknown product without creating an order", async () => {
+    const before = await getCustomerOrderCounts(customerId);
+    const result = await callTool("create_order", {
+      customer_id: customerId,
+      items: [{ product_id: `missing-${crypto.randomUUID()}`, quantity: 1 }],
+    });
+    const after = await getCustomerOrderCounts(customerId);
+
+    expect(getToolErrorMessage(result)).toContain("product_id");
+    expect(after.order_count).toBe(before.order_count);
+  });
+
+  it("rolls back the order header when a later item is invalid", async () => {
+    const before = await getCustomerOrderCounts(customerId);
+    const result = await callTool("create_order", {
+      customer_id: customerId,
+      items: [
+        { product_id: productId, quantity: 1 },
+        { product_id: `missing-${crypto.randomUUID()}`, quantity: 1 },
+      ],
+    });
+    const after = await getCustomerOrderCounts(customerId);
+
+    expect(getToolErrorMessage(result)).toContain("product_id");
+    expect(after).toEqual(before);
   });
 });
 

@@ -131,6 +131,57 @@ const getSalesSummaryOutputSchema = z.object({
   })).max(50),
 });
 
+const createOrderInputSchema = z.object({
+  customer_id: z.string().trim()
+    .min(1, "Provide a non-empty customer_id.")
+    .max(200, "customer_id must be at most 200 characters.")
+    .describe("The ID of an existing customer in your company."),
+  items: z.array(z.object({
+    product_id: z.string().trim()
+      .min(1, "Provide a non-empty product_id.")
+      .max(200, "product_id must be at most 200 characters.")
+      .describe("An existing product ID in your company."),
+    quantity: z.number()
+      .int("quantity must be an integer from 1 to 1000.")
+      .min(1, "quantity must be an integer from 1 to 1000.")
+      .max(1000, "quantity must be an integer from 1 to 1000.")
+      .describe("Whole units to order, from 1 to 1000."),
+  }).strict()).superRefine((items, context) => {
+    const seen = new Set<string>();
+    items.forEach((item, index) => {
+      if (seen.has(item.product_id)) {
+        context.addIssue({
+          code: "custom",
+          path: [index, "product_id"],
+          message: "Remove duplicate product_ids; each product may appear once.",
+        });
+      }
+      seen.add(item.product_id);
+    });
+  }).min(1, "Provide at least one order item.")
+    .max(50, "At most 50 order items are allowed.")
+    .describe("One to 50 distinct products with valid quantities."),
+}).strict();
+
+const createOrderOutputSchema = z.object({
+  order_id: z.string(),
+  customer_id: z.string(),
+  order_date: isoDateSchema,
+  total: z.string(),
+  items: z.array(z.object({
+    product_id: z.string(),
+    quantity: z.number().int().min(1).max(1000),
+    unit_price: z.string(),
+  })),
+});
+
+class CreateOrderError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CreateOrderError";
+  }
+}
+
 const describeSchemaOutputSchema = z.object({
   tables: z.array(z.object({
     table_name: z.string(),
@@ -534,6 +585,146 @@ function createServer(context: McpRequestContext) {
         }],
         structuredContent: output,
       };
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create a sales order",
+      description:
+        "Create an order for an existing customer using 1 to 50 distinct products from the signed-in company. Product prices are copied from the current catalog into the order lines. The company is determined from your authenticated account; do not provide an organization ID.",
+      inputSchema: createOrderInputSchema,
+      outputSchema: createOrderOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+    },
+    async ({ customer_id, items }) => {
+      if (await getCurrentRole(principal) === null) {
+        return forbiddenError("the user is no longer a member of this company.");
+      }
+
+      try {
+        const output = await withDatabaseClient(async (client) => {
+          await client.query("BEGIN");
+          try {
+            const customer = await client.query(
+              `SELECT customer_id
+               FROM sales.customers
+               WHERE org_id = $1 AND customer_id = $2
+               FOR KEY SHARE`,
+              [principal.orgId, customer_id],
+            );
+            if (customer.rowCount !== 1) {
+              throw new CreateOrderError(
+                "Customer not found in your company. Check customer_id and retry.",
+              );
+            }
+
+            const orderId = crypto.randomUUID();
+            await client.query(
+              `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
+               VALUES ($1, $2, $3, CURRENT_DATE)`,
+              [principal.orgId, orderId, customer_id],
+            );
+
+            const insertedItems: {
+              product_id: string;
+              quantity: number;
+              unit_price: string;
+            }[] = [];
+            for (const [index, item] of items.entries()) {
+              const product = await client.query<{ unit_price: string }>(
+                `SELECT unit_price::text AS unit_price
+                 FROM sales.products
+                 WHERE org_id = $1 AND product_id = $2
+                 FOR SHARE`,
+                [principal.orgId, item.product_id],
+              );
+              const unitPrice = product.rows[0]?.unit_price;
+              if (unitPrice === undefined) {
+                throw new CreateOrderError(
+                  "A product was not found in your company. Check product_id values and retry.",
+                );
+              }
+
+              await client.query(
+                `INSERT INTO sales.order_items
+                   (org_id, order_id, line_no, product_id, quantity, unit_price)
+                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                [
+                  principal.orgId,
+                  orderId,
+                  index + 1,
+                  item.product_id,
+                  item.quantity,
+                  unitPrice,
+                ],
+              );
+              insertedItems.push({
+                product_id: item.product_id,
+                quantity: item.quantity,
+                unit_price: unitPrice,
+              });
+            }
+
+            const order = await client.query<{
+              order_date: string;
+              total: string;
+            }>(
+              `SELECT orders.order_date::text AS order_date,
+                      coalesce(sum(order_items.quantity * order_items.unit_price), 0::numeric)::text AS total
+               FROM sales.orders AS orders
+               LEFT JOIN sales.order_items AS order_items
+                 ON order_items.org_id = orders.org_id
+                AND order_items.order_id = orders.order_id
+               WHERE orders.org_id = $1 AND orders.order_id = $2
+               GROUP BY orders.order_date`,
+              [principal.orgId, orderId],
+            );
+            const orderRow = order.rows[0];
+            if (!orderRow) {
+              throw new Error("The inserted order could not be read.");
+            }
+
+            const createdOrder = createOrderOutputSchema.parse({
+              order_id: orderId,
+              customer_id,
+              order_date: orderRow.order_date,
+              total: orderRow.total,
+              items: insertedItems,
+            });
+            await client.query("COMMIT");
+            return createdOrder;
+          } catch (error) {
+            try {
+              await client.query("ROLLBACK");
+            } catch (rollbackError) {
+              console.error("Could not roll back create_order transaction.", rollbackError);
+            }
+            throw error;
+          }
+        });
+
+        return {
+          content: [{
+            type: "text",
+            text: `Created order ${output.order_id} for ${output.total}.`,
+          }],
+          structuredContent: output,
+        };
+      } catch (error) {
+        if (error instanceof CreateOrderError) {
+          return toolError(error.message);
+        }
+        console.error("Could not create sales order.", error);
+        return toolError(
+          "Could not confirm order creation. Check whether the order exists before retrying.",
+        );
+      }
     },
   );
 
