@@ -32,10 +32,11 @@ async function main() {
 
   const client = new Client({ connectionString });
   let failure;
+  let result;
 
   try {
     await client.connect();
-    await client.query(sql);
+    result = await client.query(sql);
   } catch (error) {
     failure = error;
   } finally {
@@ -47,7 +48,11 @@ async function main() {
   }
 
   if (failure) throw new Error("Database operation failed.");
-  console.log("OK");
+  if (mode === "sql" && Array.isArray(result?.rows) && result.rows.length > 0) {
+    console.log(JSON.stringify(result.rows, null, 2));
+  } else {
+    console.log("OK");
+  }
 }
 
 main().catch((error) => {

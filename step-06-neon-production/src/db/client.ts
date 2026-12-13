@@ -1,9 +1,8 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
+import { forTenant as runForTenant, type TenantContext } from "./tenant";
 
-export type TenantContext = {
-  orgId: string;
-};
+export type { TenantContext } from "./tenant";
 
 export async function forTenant<T>(
   ctx: TenantContext,
@@ -16,23 +15,7 @@ export async function forTenant<T>(
 
   try {
     await client.connect();
-    await client.query("BEGIN");
-    try {
-      await client.query(
-        "SELECT set_config('app.tenant_id', $1, true)",
-        [ctx.orgId],
-      );
-      const result = await callback(client);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        console.error("Could not roll back tenant transaction.");
-      }
-      throw error;
-    }
+    return await runForTenant(client, ctx, callback);
   } finally {
     await client.end();
   }

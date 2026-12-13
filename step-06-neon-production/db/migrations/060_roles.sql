@@ -16,7 +16,8 @@ BEGIN
 END
 $$;
 
-GRANT USAGE ON SCHEMA public, sales TO "connector";
+GRANT USAGE ON SCHEMA public, sales, staging TO "connector";
+GRANT SELECT ON TABLE staging.flat_sales_1nf TO "connector";
 GRANT SELECT, INSERT, UPDATE, DELETE
   ON ALL TABLES IN SCHEMA sales
   TO "connector";

@@ -22,7 +22,7 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
   monthly_revenue: {
     description: "Monthly revenue for the selected year.",
     sql: `
-      SELECT date_trunc('month', orders.order_date)::date AS month,
+      SELECT date_trunc('month', orders.order_date)::date::text AS month,
              sum(items.quantity * items.unit_price) AS revenue,
              count(DISTINCT orders.order_id) AS order_count
       FROM sales.orders AS orders
@@ -107,7 +107,7 @@ export const businessQueries: Record<BusinessQuestion, BusinessQuery> = {
   orders_per_month: {
     description: "Number of orders placed in each month of the selected year.",
     sql: `
-      SELECT date_trunc('month', orders.order_date)::date AS month,
+      SELECT date_trunc('month', orders.order_date)::date::text AS month,
              count(*) AS order_count
       FROM sales.orders AS orders
       WHERE orders.org_id = $1
@@ -304,29 +304,29 @@ export const schemaDescriptionSql = `
              ORDER BY foreign_keys.constraint_name
            )
            FROM (
-             SELECT constraints.constraint_name,
-                    max(referenced_columns.table_name) AS referenced_table,
-                    jsonb_agg(
-                      key_columns.column_name ORDER BY key_columns.ordinal_position
-                    ) AS columns,
-                    jsonb_agg(
-                      referenced_columns.column_name
-                      ORDER BY key_columns.position_in_unique_constraint
-                    ) AS referenced_columns
-             FROM information_schema.table_constraints AS constraints
-             JOIN information_schema.key_column_usage AS key_columns
-               ON key_columns.constraint_schema = constraints.constraint_schema
-              AND key_columns.constraint_name = constraints.constraint_name
-              AND key_columns.table_schema = constraints.table_schema
-              AND key_columns.table_name = constraints.table_name
-             JOIN information_schema.constraint_column_usage AS referenced_columns
-               ON referenced_columns.constraint_schema = constraints.constraint_schema
-              AND referenced_columns.constraint_name = constraints.constraint_name
-              AND referenced_columns.table_schema = constraints.table_schema
-             WHERE constraints.constraint_type = 'FOREIGN KEY'
-               AND constraints.table_schema = columns.table_schema
-               AND constraints.table_name = columns.table_name
-             GROUP BY constraints.constraint_name
+             SELECT con.conname AS constraint_name,
+                    ref_cls.relname AS referenced_table,
+                    jsonb_agg(src_att.attname ORDER BY ord.pos) AS columns,
+                    jsonb_agg(ref_att.attname ORDER BY ord.pos) AS referenced_columns
+             FROM pg_catalog.pg_constraint AS con
+             JOIN pg_catalog.pg_class AS src_cls
+               ON src_cls.oid = con.conrelid
+             JOIN pg_catalog.pg_namespace AS src_ns
+               ON src_ns.oid = src_cls.relnamespace
+             JOIN pg_catalog.pg_class AS ref_cls
+               ON ref_cls.oid = con.confrelid
+             CROSS JOIN LATERAL unnest(con.conkey, con.confkey)
+               WITH ORDINALITY AS ord(src_attnum, ref_attnum, pos)
+             JOIN pg_catalog.pg_attribute AS src_att
+               ON src_att.attrelid = con.conrelid
+              AND src_att.attnum = ord.src_attnum
+             JOIN pg_catalog.pg_attribute AS ref_att
+               ON ref_att.attrelid = con.confrelid
+              AND ref_att.attnum = ord.ref_attnum
+             WHERE con.contype = 'f'
+               AND src_ns.nspname = columns.table_schema
+               AND src_cls.relname = columns.table_name
+             GROUP BY con.conname, ref_cls.relname
            ) AS foreign_keys
          ), '[]'::jsonb) AS foreign_keys
   FROM information_schema.columns AS columns

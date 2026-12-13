@@ -13,6 +13,7 @@ import { createWorkerAuth } from "./auth";
 import { consentPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
+import { createOrderQueries } from "./order-queries";
 import {
   businessQueries,
   businessQuestions,
@@ -664,10 +665,7 @@ function createServer(context: McpRequestContext) {
       try {
         const output = await forTenant(principal, async (client) => {
           const customer = await client.query(
-            `SELECT customer_id
-             FROM sales.customers
-             WHERE org_id = $1 AND customer_id = $2
-             FOR KEY SHARE`,
+            createOrderQueries.customer,
             [principal.orgId, customer_id],
           );
           if (customer.rowCount !== 1) {
@@ -678,8 +676,7 @@ function createServer(context: McpRequestContext) {
 
           const orderId = crypto.randomUUID();
           await client.query(
-            `INSERT INTO sales.orders (org_id, order_id, customer_id, order_date)
-             VALUES ($1, $2, $3, CURRENT_DATE)`,
+            createOrderQueries.insertOrder,
             [principal.orgId, orderId, customer_id],
           );
 
@@ -690,10 +687,7 @@ function createServer(context: McpRequestContext) {
           }[] = [];
           for (const [index, item] of items.entries()) {
             const product = await client.query<{ unit_price: string }>(
-              `SELECT unit_price::text AS unit_price
-               FROM sales.products
-               WHERE org_id = $1 AND product_id = $2
-               FOR SHARE`,
+              createOrderQueries.product,
               [principal.orgId, item.product_id],
             );
             const unitPrice = product.rows[0]?.unit_price;
@@ -704,9 +698,7 @@ function createServer(context: McpRequestContext) {
             }
 
             await client.query(
-              `INSERT INTO sales.order_items
-                 (org_id, order_id, line_no, product_id, quantity, unit_price)
-               VALUES ($1, $2, $3, $4, $5, $6)`,
+              createOrderQueries.insertItem,
               [
                 principal.orgId,
                 orderId,
@@ -727,14 +719,7 @@ function createServer(context: McpRequestContext) {
             order_date: string;
             total: string;
           }>(
-            `SELECT orders.order_date::text AS order_date,
-                    coalesce(sum(order_items.quantity * order_items.unit_price), 0::numeric)::text AS total
-             FROM sales.orders AS orders
-             LEFT JOIN sales.order_items AS order_items
-               ON order_items.org_id = orders.org_id
-              AND order_items.order_id = orders.order_id
-             WHERE orders.org_id = $1 AND orders.order_id = $2
-             GROUP BY orders.order_date`,
+            createOrderQueries.readOrder,
             [principal.orgId, orderId],
           );
           const orderRow = order.rows[0];

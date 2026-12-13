@@ -338,7 +338,7 @@ describe("sales data tools", () => {
         check_expression: string | null;
       }>(
         `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
-                p.policyname, p.cmd AS command, p.roles,
+                p.policyname, p.cmd AS command, p.roles::text[] AS roles,
                 p.qual AS using_expression, p.with_check AS check_expression
          FROM pg_class AS c
          JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -421,6 +421,75 @@ describe("sales data tools", () => {
     expect(result.result?.isError).not.toBe(true);
     expect(result.result?.structuredContent?.normalized_org_id).toBe(orgA);
     expect(result.result?.structuredContent?.description).toContain("your company");
+  });
+
+  it("pages through orders with filters and tenant isolation", async () => {
+    const page1 = await callTool("list_orders", {
+      customer: `Customer ${suffixA}`,
+      limit: 1,
+    }, tokenA);
+    expect(page1.result?.isError).not.toBe(true);
+    const orders1 = page1.result?.structuredContent?.orders as
+      | { id: string; order_date: string; customer_name: string; total: string }[]
+      | undefined;
+    const nextCursor = page1.result?.structuredContent?.next_cursor as string | null | undefined;
+    expect(orders1).toHaveLength(1);
+    expect(orders1?.[0].id).toBe(`order-${suffixA}-2`);
+    expect(typeof nextCursor).toBe("string");
+
+    const page2 = await callTool("list_orders", {
+      customer: `Customer ${suffixA}`,
+      limit: 1,
+      cursor: nextCursor ?? undefined,
+    }, tokenA);
+    expect(page2.result?.isError).not.toBe(true);
+    const orders2 = page2.result?.structuredContent?.orders as
+      | { id: string }[]
+      | undefined;
+    expect(orders2).toHaveLength(1);
+    expect(orders2?.[0].id).toBe(`order-${suffixA}-1`);
+    expect(page2.result?.structuredContent?.next_cursor).toBeNull();
+
+    const foreignFilter = await callTool("list_orders", {
+      customer: `Customer ${suffixB}`,
+    }, tokenA);
+    expect(foreignFilter.result?.isError).not.toBe(true);
+    expect(foreignFilter.result?.structuredContent?.orders).toEqual([]);
+  });
+
+  it("summarizes sales by month, product, and customer", async () => {
+    const monthly = await callTool("get_sales_summary", {
+      group_by: "month",
+      date_from: "2026-01-01",
+      date_to: "2026-12-31",
+    }, tokenA);
+    expect(monthly.result?.isError).not.toBe(true);
+    const monthRows = monthly.result?.structuredContent?.rows as
+      | { key: string; label: string; revenue: string; order_count: number }[]
+      | undefined;
+    expect(monthRows?.map((r) => r.label)).toEqual(
+      expect.arrayContaining(["2026-03", "2026-05"]),
+    );
+
+    const byProduct = await callTool("get_sales_summary", {
+      group_by: "product",
+    }, tokenA);
+    expect(byProduct.result?.isError).not.toBe(true);
+    expect(byProduct.result?.structuredContent?.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: `Integration Product ${suffixA}` }),
+      ]),
+    );
+
+    const byCustomer = await callTool("get_sales_summary", {
+      group_by: "customer",
+    }, tokenA);
+    expect(byCustomer.result?.isError).not.toBe(true);
+    expect(byCustomer.result?.structuredContent?.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: `Customer ${suffixA}` }),
+      ]),
+    );
   });
 });
 
