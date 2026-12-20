@@ -1,4 +1,4 @@
-LIVE URL: (to be filled after deploy)
+LIVE URL: https://learn-mcp-step-06.iz1.workers.dev
 
 ## Which check catches which bug
 
