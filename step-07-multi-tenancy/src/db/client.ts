@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
-import { forTenant as runForTenant, type TenantContext } from "./tenant";
+import { forTenant as runForTenant, type TenantScope } from "./tenant";
 
-export type { TenantContext } from "./tenant";
+export type { TenantScope } from "./tenant";
 
 export async function forTenant<T>(
-  ctx: TenantContext,
+  ctx: TenantScope,
   callback: (client: Client) => Promise<T>,
 ): Promise<T> {
   const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });

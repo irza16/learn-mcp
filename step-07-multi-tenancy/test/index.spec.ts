@@ -610,13 +610,38 @@ describe("MCP authentication and membership", () => {
 
   it("does not query sales data for a user who is no longer a member", async () => {
     const outsiderToken = await createAccessToken(userA, `unjoined-${crypto.randomUUID()}`);
-    const result = await callTool(
-      "answer_business_question",
-      { question: "top_products" },
+    const response = await fetchMcp(
+      "tools/call",
+      { name: "answer_business_question", arguments: { question: "top_products" } },
       outsiderToken,
     );
-    expect(result.result?.isError).toBe(true);
-    expect(result.result?.content?.[0]?.text).toContain("Forbidden (403)");
+    // The tenant gate refuses the request before any tool or query runs.
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("Forbidden (403)");
+  });
+
+  it("ignores or rejects sales tool arguments that name another company", async () => {
+    const answer = await callTool("answer_business_question", {
+      question: "top_products",
+      org_id: orgB,
+      user_id: userB,
+    }, tokenA);
+    if (answer.result?.isError !== true && answer.error === undefined) {
+      const names = (answer.result?.structuredContent?.rows as { product_name: string }[])
+        .map(({ product_name }) => product_name);
+      expect(names).toContain(`Integration Product ${suffixA}`);
+      expect(names).not.toContain(`Integration Product ${suffixB}`);
+    }
+
+    // create_order has a strict schema, so an extra company field is refused.
+    const before = await getCustomerOrderCounts(`customer-${suffixA}`);
+    const order = await callTool("create_order", {
+      customer_id: `customer-${suffixA}`,
+      items: [{ product_id: `product-${suffixA}`, quantity: 1 }],
+      org_id: orgB,
+    }, tokenA);
+    expect(order.result?.isError === true || order.error !== undefined).toBe(true);
+    expect(await getCustomerOrderCounts(`customer-${suffixA}`)).toEqual(before);
   });
 });
 

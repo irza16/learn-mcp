@@ -3,7 +3,6 @@ import { z } from "zod";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
   McpServer,
-  type AuthInfo,
   type McpRequestContext,
 } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
@@ -12,6 +11,7 @@ import { MCP_RESOURCE_URL, AUTH_ISSUER_URL } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
 import { consentPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
+import { hasRole, resolveTenant, tenantFromAuthInfo } from "./tenant";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import { createOrderQueries } from "./order-queries";
 import {
@@ -351,30 +351,6 @@ async function handleConsentPage(request: Request) {
   ));
 }
 
-type Principal = {
-  userId: string;
-  orgId: string;
-};
-
-function getPrincipal(authInfo: AuthInfo | undefined): Principal {
-  const extra = authInfo?.extra;
-  if (
-    typeof extra?.userId !== "string" ||
-    typeof extra.orgId !== "string"
-  ) {
-    throw new Error("The verified MCP token is missing its user or company identity.");
-  }
-  return { userId: extra.userId, orgId: extra.orgId };
-}
-
-async function getCurrentRole({ userId, orgId }: Principal): Promise<string | null> {
-  const membership = await env.AUTH_DB
-    .prepare('SELECT "role" FROM "member" WHERE "organizationId" = ? AND "userId" = ? LIMIT 1')
-    .bind(orgId, userId)
-    .first<{ role: string }>();
-  return membership?.role ?? null;
-}
-
 function toolError(message: string) {
   return {
     isError: true,
@@ -417,9 +393,11 @@ async function safely<T>(
 }
 
 function createServer(context: McpRequestContext) {
-  const principal = getPrincipal(context.authInfo);
+  // Resolved once at the /mcp gate for this request. Every handler below uses
+  // this context, and nothing else, for the company, user, role and tier.
+  const tenant = tenantFromAuthInfo(context.authInfo);
   const server = new McpServer({
-    name: "learn-mcp-step-06",
+    name: "learn-mcp-step-07",
     version: "1.0.0",
   });
 
@@ -437,13 +415,7 @@ function createServer(context: McpRequestContext) {
       safely(
         "Could not describe the sales schema.",
         async () => {
-          if (await getCurrentRole(principal) === null) {
-            return forbiddenError(
-              "the user is no longer a member of this company.",
-            );
-          }
-
-          const result = await forTenant(principal, (client) =>
+          const result = await forTenant(tenant, (client) =>
             client.query(schemaDescriptionSql),
           );
           const output = describeSchemaOutputSchema.parse({
@@ -471,17 +443,11 @@ function createServer(context: McpRequestContext) {
       safely(
         "Could not answer the sales question.",
         async () => {
-          if (await getCurrentRole(principal) === null) {
-            return forbiddenError(
-              "the user is no longer a member of this company.",
-            );
-          }
-
           const query = businessQueries[question as BusinessQuestion];
           const from = `${year}-01-01`;
           const until = `${year}-12-31`;
-          const result = await forTenant(principal, (client) =>
-            client.query(query.sql, [principal.orgId, from, until, limit]),
+          const result = await forTenant(tenant, (client) =>
+            client.query(query.sql, [tenant.orgId, from, until, limit]),
           );
           const output = answerBusinessQuestionOutputSchema.parse({
             description: `${query.description} Year: ${year}.`,
@@ -523,15 +489,9 @@ function createServer(context: McpRequestContext) {
             }
           }
 
-          if (await getCurrentRole(principal) === null) {
-            return forbiddenError(
-              "the user is no longer a member of this company.",
-            );
-          }
-
-          const result = await forTenant(principal, (client) =>
+          const result = await forTenant(tenant, (client) =>
             client.query<z.infer<typeof listOrdersRowSchema>>(listOrdersSql, [
-              principal.orgId,
+              tenant.orgId,
               date_from ?? null,
               date_to ?? null,
               customer ?? null,
@@ -581,21 +541,15 @@ function createServer(context: McpRequestContext) {
       safely(
         "Could not summarize sales.",
         async () => {
-          if (await getCurrentRole(principal) === null) {
-            return forbiddenError(
-              "the user is no longer a member of this company.",
-            );
-          }
-
           const summaryQuestion = {
             month: "monthly_revenue",
             product: "top_products",
             customer: "best_customers",
           } as const;
           const query = businessQueries[summaryQuestion[group_by]];
-          const result = await forTenant(principal, (client) =>
+          const result = await forTenant(tenant, (client) =>
             client.query<Record<string, unknown>>(query.sql, [
-              principal.orgId,
+              tenant.orgId,
               date_from ?? null,
               date_to ?? null,
               50,
@@ -658,15 +612,11 @@ function createServer(context: McpRequestContext) {
       },
     },
     async ({ customer_id, items }) => {
-      if (await getCurrentRole(principal) === null) {
-        return forbiddenError("the user is no longer a member of this company.");
-      }
-
       try {
-        const output = await forTenant(principal, async (client) => {
+        const output = await forTenant(tenant, async (client) => {
           const customer = await client.query(
             createOrderQueries.customer,
-            [principal.orgId, customer_id],
+            [tenant.orgId, customer_id],
           );
           if (customer.rowCount !== 1) {
             throw new CreateOrderError(
@@ -677,7 +627,7 @@ function createServer(context: McpRequestContext) {
           const orderId = crypto.randomUUID();
           await client.query(
             createOrderQueries.insertOrder,
-            [principal.orgId, orderId, customer_id],
+            [tenant.orgId, orderId, customer_id],
           );
 
           const insertedItems: {
@@ -688,7 +638,7 @@ function createServer(context: McpRequestContext) {
           for (const [index, item] of items.entries()) {
             const product = await client.query<{ unit_price: string }>(
               createOrderQueries.product,
-              [principal.orgId, item.product_id],
+              [tenant.orgId, item.product_id],
             );
             const unitPrice = product.rows[0]?.unit_price;
             if (unitPrice === undefined) {
@@ -700,7 +650,7 @@ function createServer(context: McpRequestContext) {
             await client.query(
               createOrderQueries.insertItem,
               [
-                principal.orgId,
+                tenant.orgId,
                 orderId,
                 index + 1,
                 item.product_id,
@@ -720,7 +670,7 @@ function createServer(context: McpRequestContext) {
             total: string;
           }>(
             createOrderQueries.readOrder,
-            [principal.orgId, orderId],
+            [tenant.orgId, orderId],
           );
           const orderRow = order.rows[0];
           if (!orderRow) {
@@ -769,17 +719,11 @@ function createServer(context: McpRequestContext) {
       safely(
         "Could not compare the sales data.",
         async () => {
-          if (await getCurrentRole(principal) === null) {
-            return forbiddenError(
-              "the user is no longer a member of this company.",
-            );
-          }
-
           const query = comparisonQueries[question as ComparisonQuestion];
           const from = `${year}-01-01`;
           const until = `${year + 1}-01-01`;
           const [flatResult, normalizedResult] = await forTenant(
-            principal,
+            tenant,
             async (client) => {
               const flat = await client.query(query.flatSql, [
                 from,
@@ -787,7 +731,7 @@ function createServer(context: McpRequestContext) {
                 limit,
               ]);
               const normalized = await client.query(query.normalizedSql, [
-                principal.orgId,
+                tenant.orgId,
                 from,
                 until,
                 limit,
@@ -803,7 +747,7 @@ function createServer(context: McpRequestContext) {
           const output = compareDesignsOutputSchema.parse({
             description:
               `Compared ${question} for ${year}. The flat staging table is unscoped; normalized results use your company.`,
-            normalized_org_id: principal.orgId,
+            normalized_org_id: tenant.orgId,
             flat_rows: flatResult.rows,
             normalized_rows: normalizedResult.rows,
             differences,
@@ -829,8 +773,9 @@ function createServer(context: McpRequestContext) {
       safely(
         "Could not list company members.",
         async () => {
-          const role = await getCurrentRole(principal);
-          if (role !== "admin" && role !== "owner") {
+          // Membership was checked at the gate; the role decides what this
+          // call may do inside the company.
+          if (!hasRole(tenant, "admin")) {
             return forbiddenError(
               "only a company admin can list company members.",
             );
@@ -838,7 +783,7 @@ function createServer(context: McpRequestContext) {
 
           const result = await env.AUTH_DB.prepare(
             'SELECT "user"."id" AS "userId", "user"."name", "user"."email", "member"."role" FROM "member" JOIN "user" ON "user"."id" = "member"."userId" WHERE "member"."organizationId" = ? ORDER BY "user"."name"',
-          ).bind(principal.orgId).all<z.infer<typeof companyMemberSchema>>();
+          ).bind(tenant.orgId).all<z.infer<typeof companyMemberSchema>>();
           const members = result.results.map((member) =>
             companyMemberSchema.parse(member)
           );
@@ -895,6 +840,21 @@ export default {
           });
         }
 
+        // The company comes only from the verified token. Membership and role
+        // are read fresh from the database on every request, so a removed
+        // member or demoted admin loses access on the next call.
+        const resolution = await resolveTenant(
+          env.AUTH_DB,
+          { orgId, userId },
+          crypto.randomUUID(),
+        );
+        if (!resolution.ok) {
+          return Response.json(
+            { error: "forbidden", error_description: `Forbidden (403): ${resolution.reason}` },
+            { status: 403, headers: { "cache-control": "no-store" } },
+          );
+        }
+
         return handler.fetch(authenticatedRequest, {
           authInfo: {
             token: bearerToken,
@@ -902,7 +862,7 @@ export default {
             scopes: typeof claims.scope === "string" ? claims.scope.split(" ") : [],
             ...(typeof claims.exp === "number" ? { expiresAt: claims.exp } : {}),
             resource: new URL(MCP_RESOURCE_URL),
-            extra: { userId, orgId },
+            extra: { tenant: resolution.tenant },
           },
         });
       }, {

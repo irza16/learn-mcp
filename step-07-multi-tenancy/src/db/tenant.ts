@@ -1,12 +1,13 @@
 import type { Client } from "pg";
+import type { TenantContext } from "../tenant";
 
-export type TenantContext = {
-  orgId: string;
-};
+// Only the company is needed to scope a transaction; taking the full
+// TenantContext type keeps callers from passing a hand-built company ID.
+export type TenantScope = Pick<TenantContext, "orgId">;
 
 export async function forTenant<T>(
   client: Client,
-  ctx: TenantContext,
+  ctx: TenantScope,
   callback: (client: Client) => Promise<T>,
 ): Promise<T> {
   await client.query("BEGIN");
