@@ -192,7 +192,7 @@ async function fetchMcp(
   params: Record<string, unknown> = {},
   token?: string,
 ) {
-  return exports.default.fetch(
+  return exports.default!.fetch(
     new Request("https://worker.test/mcp", {
       method: "POST",
       headers: {
@@ -647,7 +647,7 @@ describe("MCP authentication and membership", () => {
 
 describe("MCP OAuth pages", () => {
   it("serves the sign-in form", async () => {
-    const response = await exports.default.fetch(new Request(`${AUTH_ORIGIN}/sign-in`));
+    const response = await exports.default!.fetch(new Request(`${AUTH_ORIGIN}/sign-in`));
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('type="email"');
   });

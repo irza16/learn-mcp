@@ -27,3 +27,9 @@ hyperdrive.json
 # Python caches from the bootcamp skills
 __pycache__/
 *.pyc
+step-07-multi-tenancy/cloudflare.config.ts
+step-07-multi-tenancy/package-lock.json
+step-07-multi-tenancy/package.json
+step-07-multi-tenancy/package-lock.json
+step-07-multi-tenancy/package-lock.json
+step-07-multi-tenancy/package.json

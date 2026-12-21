@@ -19,7 +19,7 @@ export default defineConfig({
   },
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.jsonc" },
+      config: true,
       miniflare: {
         bindings: {
           BETTER_AUTH_SECRET: "test-only-secret-with-at-least-32-characters",

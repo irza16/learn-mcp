@@ -71,7 +71,7 @@ function removeMember(orgId: string, userId: string) {
 }
 
 function postMcp(method: string, params: Record<string, unknown>, token: string) {
-  return exports.default.fetch(
+  return exports.default!.fetch(
     new Request("https://worker.test/mcp", {
       method: "POST",
       headers: {

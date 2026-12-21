@@ -10,36 +10,35 @@ const projectDirectory = path.resolve(
 
 async function main() {
   const config = await readFile(
-    path.join(projectDirectory, "wrangler.jsonc"),
+    path.join(projectDirectory, "cloudflare.config.ts"),
     "utf8",
   );
-  const binding = /"binding"\s*:\s*"HYPERDRIVE"[\s\S]*?"id"\s*:\s*"([^"]+)"/.exec(
+  const binding = /HYPERDRIVE\s*:\s*bindings\.hyperdrive\(\s*\{[\s\S]*?id\s*:\s*["']([^"']+)["']/.exec(
     config,
   );
   if (!binding) {
-    throw new Error("HYPERDRIVE binding is missing from wrangler.jsonc.");
+    throw new Error("HYPERDRIVE binding is missing from cloudflare.config.ts.");
   }
 
-  const wranglerPath = path.join(
+  const cfBin = path.join(
     projectDirectory,
     "node_modules",
-    "wrangler",
-    "bin",
-    "wrangler.js",
+    ".bin",
+    process.platform === "win32" ? "cf.cmd" : "cf",
   );
   const result = spawnSync(
-    process.execPath,
-    [wranglerPath, "hyperdrive", "get", binding[1]],
-    { cwd: projectDirectory, encoding: "utf8", windowsHide: true },
+    cfBin,
+    ["hyperdrive", "get", binding[1]],
+    { cwd: projectDirectory, encoding: "utf8", windowsHide: true, shell: process.platform === "win32" },
   );
   if (result.error || result.status !== 0) {
-    throw new Error("Could not inspect the Hyperdrive config with Wrangler.");
+    throw new Error("Could not inspect the Hyperdrive config with cf.");
   }
 
   const start = result.stdout.indexOf("{");
   const end = result.stdout.lastIndexOf("}");
   if (start < 0 || end < start) {
-    throw new Error("Wrangler returned an unreadable Hyperdrive config.");
+    throw new Error("cf returned an unreadable Hyperdrive config.");
   }
 
   const remoteConfig = JSON.parse(result.stdout.slice(start, end + 1));

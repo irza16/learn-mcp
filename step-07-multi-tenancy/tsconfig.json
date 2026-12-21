@@ -8,13 +8,13 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["./worker-configuration.d.ts", "node"]
+    "types": ["node"]
   },
   "include": [
+    ".cloudflare/types/**/*.d.ts",
     "src/**/*.ts",
     "test/**/*.ts",
     "tests/**/*.ts",
-    "vitest.config.ts",
-    "worker-configuration.d.ts"
+    "vitest.config.ts"
   ]
 }
