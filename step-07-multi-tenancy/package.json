@@ -10,7 +10,9 @@
     "deploy": "cf deploy",
     "typecheck": "cf workers types && tsc",
     "db:migrate": "node scripts/migrate.mjs",
-    "seed:org": "node scripts/seed-org.mjs"
+    "migrate:all": "node --env-file=.env.migrate scripts/migrate-all.mjs",
+    "seed:org": "node scripts/seed-org.mjs",
+    "seed:tiers": "node --env-file=.env.migrate scripts/seed-tiers.mjs"
   },
   "dependencies": {
     "@better-auth/mcp": "1.7.30",

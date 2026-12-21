@@ -1,22 +1,20 @@
-import { env } from "cloudflare:workers";
-import { Client } from "pg";
-import { forTenant as runForTenant, type TenantScope } from "./tenant";
-
+export {
+  DEFAULT_SHARED_ROUTE,
+  ENTERPRISE_DATABASE_BINDING,
+  SHARED_DATABASE_BINDING,
+  bindTenantRoute,
+  databaseBindingNames,
+  forTenant,
+  lookupTenantRoute,
+  parseTenantRouteRow,
+  selectTenantEndpoint,
+  type ClientFactory,
+  type DatabaseBindingName,
+  type DatabaseEndpoint,
+  type PgLikeClient,
+  type RoutedContext,
+  type RouterBindings,
+  type RouterOptions,
+  type TenantRoute,
+} from "./router";
 export type { TenantScope } from "./tenant";
-
-export async function forTenant<T>(
-  ctx: TenantScope,
-  callback: (client: Client) => Promise<T>,
-): Promise<T> {
-  const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });
-  client.on("error", () => {
-    console.error("Neon Postgres client error.");
-  });
-
-  try {
-    await client.connect();
-    return await runForTenant(client, ctx, callback);
-  } finally {
-    await client.end();
-  }
-}

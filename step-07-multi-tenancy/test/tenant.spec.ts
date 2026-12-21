@@ -107,11 +107,29 @@ beforeAll(async () => {
 });
 
 describe("resolveTenant", () => {
-  it("resolves company, user, role and tier from the membership tables", async () => {
+  it("resolves company, user, role and tier from membership and the tenants table (ignoring org metadata)", async () => {
     const orgId = await addOrganization('{"tier":"enterprise"}');
     const userId = await addMember(orgId, "member,admin");
-    const result = await resolveTenant(env.AUTH_DB, { orgId, userId }, "req-1");
-    expect(result).toEqual({
+
+    // Even when organization.metadata claims enterprise, tier comes only from the tenants table lookup.
+    const sharedResult = await resolveTenant(
+      env.AUTH_DB,
+      { orgId, userId },
+      "req-shared",
+      async () => ({ tier: "shared", databaseBinding: "HYPERDRIVE" }),
+    );
+    expect(sharedResult).toEqual({
+      ok: true,
+      tenant: { orgId, userId, role: "admin", tier: "shared", requestId: "req-shared" },
+    });
+
+    const enterpriseResult = await resolveTenant(
+      env.AUTH_DB,
+      { orgId, userId },
+      "req-1",
+      async () => ({ tier: "enterprise", databaseBinding: "HYPERDRIVE_ENTERPRISE" }),
+    );
+    expect(enterpriseResult).toEqual({
       ok: true,
       tenant: { orgId, userId, role: "admin", tier: "enterprise", requestId: "req-1" },
     });

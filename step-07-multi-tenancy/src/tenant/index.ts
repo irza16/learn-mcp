@@ -2,7 +2,13 @@ import type { AuthInfo } from "@modelcontextprotocol/server";
 import { roles, tiers, type TenantContext } from "./context";
 
 export { hasRole, roles, tiers, type Role, type TenantContext, type Tier } from "./context";
-export { parseRole, parseTier, resolveTenant, type TenantResolution, type TokenIdentity } from "./resolve";
+export {
+  parseRole,
+  resolveTenant,
+  type TenantResolution,
+  type TenantRouteLookup,
+  type TokenIdentity,
+} from "./resolve";
 export { tenantEnvelope, tenantKey, tenantObjectName, type TenantEnvelope } from "./keys";
 
 // The /mcp gate resolves the tenant and puts it on authInfo.extra.tenant.

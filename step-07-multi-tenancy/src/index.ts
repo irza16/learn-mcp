@@ -7,11 +7,11 @@ import {
 } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createMcpHandler } from "agents/mcp/server";
-import { MCP_RESOURCE_URL, AUTH_ISSUER_URL } from "./auth-urls";
+import { MCP_RESOURCE_URL, AUTH_ISSUER_URL, AUTH_ORIGIN } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
-import { consentPage, signInPage } from "./auth-pages";
+import { consentPage, invitationPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
-import { hasRole, resolveTenant, tenantFromAuthInfo } from "./tenant";
+import { hasRole, resolveTenant, tenantFromAuthInfo, tenantKey } from "./tenant";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import { createOrderQueries } from "./order-queries";
 import {
@@ -36,6 +36,67 @@ const companyMemberSchema = z.object({
 const listCompanyMembersOutputSchema = z.object({
   members: z.array(companyMemberSchema),
 });
+
+const listMyCompaniesOutputSchema = z.object({
+  companies: z.array(z.object({
+    name: z.string(),
+    slug: z.string(),
+    role: z.string(),
+    active: z.boolean(),
+  })),
+  note: z.string(),
+});
+
+const companySettingsSchema = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  fiscal_year_start: z.number().int().min(1).max(12),
+  sales_threshold: z.string(),
+});
+
+const getCompanySettingsOutputSchema = companySettingsSchema.extend({
+  cached: z.boolean(),
+});
+
+const updateCompanySettingsInputSchema = z.object({
+  currency: z.string().trim()
+    .regex(/^[A-Z]{3}$/, "currency must be a 3-letter uppercase ISO code such as USD or EUR.")
+    .describe("3-letter uppercase ISO currency code (e.g. USD, EUR, GBP)."),
+  fiscal_year_start: z.number().int().min(1).max(12)
+    .describe("Starting month of the company's fiscal year (1 for January through 12 for December)."),
+  sales_threshold: z.number().nonnegative().max(1_000_000_000)
+    .describe("Non-negative sales threshold amount in the company's currency."),
+}).strict();
+
+const inviteMemberInputSchema = z.object({
+  email: z.string().trim().email("Provide a valid email address.")
+    .describe("Email address of the person to invite."),
+  role: z.enum(["member", "admin"]).default("member")
+    .describe("Role to grant when the invitee accepts (member or admin)."),
+}).strict();
+
+const inviteMemberOutputSchema = z.object({
+  invitation_id: z.string(),
+  email: z.string().email(),
+  role: z.enum(["member", "admin"]),
+  accept_url: z.string().url(),
+  note: z.string(),
+});
+
+const removeMemberInputSchema = z.object({
+  email: z.string().trim().email("Provide a valid email address.")
+    .describe("Email address of the member to remove from this company."),
+}).strict();
+
+const removeMemberOutputSchema = z.object({
+  removed_email: z.string().email(),
+  message: z.string(),
+});
+
+const DEFAULT_COMPANY_SETTINGS = {
+  currency: "USD",
+  fiscal_year_start: 1,
+  sales_threshold: "10000.00",
+} as const;
 
 const answerBusinessQuestionInputSchema = z.object({
   question: z.enum(businessQuestions).describe(
@@ -349,6 +410,105 @@ async function handleConsentPage(request: Request) {
     redirectHost,
     scopes,
   ));
+}
+
+async function handleInvitationPage(request: Request, invitationId: string) {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response("Method not allowed.", { status: 405 });
+  }
+
+  const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
+  const authContext = await auth.$context;
+  const invitation = await authContext.adapter.findOne<{
+    id: string;
+    organizationId: string;
+    email: string;
+    role: string | null;
+    status: string;
+    expiresAt: string | Date;
+  }>({
+    model: "invitation",
+    where: [{ field: "id", value: invitationId }],
+  });
+
+  if (!invitation) {
+    return new Response("Invitation not found.", { status: 404 });
+  }
+
+  const organization = await authContext.adapter.findOne<{
+    id: string;
+    name: string;
+  }>({
+    model: "organization",
+    where: [{ field: "id", value: invitation.organizationId }],
+  });
+  const companyName = organization?.name ?? "Company";
+  const expired = new Date(invitation.expiresAt).getTime() <= Date.now();
+  const session = await auth.api.getSession({ headers: request.headers });
+
+  if (request.method === "GET") {
+    return htmlResponse(invitationPage({
+      invitationId: invitation.id,
+      companyName,
+      role: invitation.role ?? "member",
+      invitedEmail: invitation.email,
+      signedInEmail: session?.user.email ?? null,
+      emailVerified: Boolean(session?.user.emailVerified),
+      status: invitation.status,
+      expired,
+    }));
+  }
+
+  if (!session) {
+    return new Response("Sign in is required to accept an invitation.", { status: 401 });
+  }
+  if (!session.user.emailVerified) {
+    return new Response(
+      "Forbidden (403): your email address must be verified before accepting an invitation.",
+      { status: 403 },
+    );
+  }
+  if (session.user.email.toLowerCase() !== invitation.email.toLowerCase()) {
+    return new Response(
+      "Forbidden (403): this invitation can only be accepted by the invited email address.",
+      { status: 403 },
+    );
+  }
+  if (invitation.status !== "pending") {
+    return new Response(`Invitation is already ${invitation.status}.`, { status: 409 });
+  }
+  if (expired) {
+    return new Response("Invitation has expired.", { status: 410 });
+  }
+
+  const existingMember = await authContext.adapter.findOne<{ id: string }>({
+    model: "member",
+    where: [
+      { field: "organizationId", value: invitation.organizationId },
+      { field: "userId", value: session.user.id },
+    ],
+  });
+  if (!existingMember) {
+    await authContext.adapter.create({
+      model: "member",
+      data: {
+        organizationId: invitation.organizationId,
+        userId: session.user.id,
+        role: invitation.role ?? "member",
+        createdAt: new Date(),
+      },
+    });
+  }
+
+  await authContext.adapter.update({
+    model: "invitation",
+    where: [{ field: "id", value: invitation.id }],
+    update: { status: "accepted" },
+  });
+
+  return htmlResponse(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invitation accepted</title></head><body><main><h1>Welcome</h1><p>You have joined this company. Reconnect your MCP client and choose it when signing in.</p></main></body></html>`,
+  );
 }
 
 function toolError(message: string) {
@@ -797,6 +957,305 @@ function createServer(context: McpRequestContext) {
       ),
   );
 
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List every company the signed-in user belongs to and show which one this connection speaks for. No tool switches companies; reconnect to work in a different company.",
+      inputSchema: z.object({}),
+      outputSchema: listMyCompaniesOutputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    async () =>
+      safely(
+        "Could not list your companies.",
+        async () => {
+          const result = await env.AUTH_DB.prepare(
+            'SELECT "organization"."id" AS "orgId", "organization"."name", "organization"."slug", "member"."role" FROM "member" JOIN "organization" ON "organization"."id" = "member"."organizationId" WHERE "member"."userId" = ? ORDER BY "organization"."name"',
+          ).bind(tenant.userId).all<{
+            orgId: string;
+            name: string;
+            slug: string;
+            role: string;
+          }>();
+
+          const output = listMyCompaniesOutputSchema.parse({
+            companies: result.results.map((row) => ({
+              name: row.name,
+              slug: row.slug,
+              role: row.role,
+              active: row.orgId === tenant.orgId,
+            })),
+            note:
+              "This connection speaks for one company for its whole life. To work in another company, reconnect and choose it when signing in.",
+          });
+
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get company settings",
+      description:
+        "Read the signed-in company's currency, fiscal year start month, and sales threshold. Available to any member of the company.",
+      inputSchema: z.object({}),
+      outputSchema: getCompanySettingsOutputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    async () =>
+      safely(
+        "Could not load company settings.",
+        async () => {
+          const cacheKey = tenantKey(tenant, "settings");
+          const cachedRaw = await env.SETTINGS_KV.get(cacheKey, "json");
+          const cachedParsed = companySettingsSchema.safeParse(cachedRaw);
+          if (cachedParsed.success) {
+            const output = getCompanySettingsOutputSchema.parse({
+              ...cachedParsed.data,
+              cached: true,
+            });
+            return {
+              content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+              structuredContent: output,
+            };
+          }
+
+          const row = await forTenant(tenant, async (client) => {
+            const result = await client.query<{
+              currency: string;
+              fiscal_year_start: number;
+              sales_threshold: string;
+            }>(
+              `SELECT currency, fiscal_year_start, sales_threshold::text AS sales_threshold
+               FROM public.company_settings
+               WHERE org_id = $1
+               LIMIT 1`,
+              [tenant.orgId],
+            );
+            return result.rows[0] ?? null;
+          });
+
+          const settings = companySettingsSchema.parse(
+            row ?? DEFAULT_COMPANY_SETTINGS,
+          );
+          await env.SETTINGS_KV.put(cacheKey, JSON.stringify(settings));
+
+          const output = getCompanySettingsOutputSchema.parse({
+            ...settings,
+            cached: false,
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Update company settings",
+      description:
+        "Update the signed-in company's currency, fiscal year start month, and sales threshold, and clear the cached settings. Only company admins can use this tool.",
+      inputSchema: updateCompanySettingsInputSchema,
+      outputSchema: companySettingsSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    async ({ currency, fiscal_year_start, sales_threshold }) =>
+      safely(
+        "Could not update company settings.",
+        async () => {
+          if (!hasRole(tenant, "admin")) {
+            return forbiddenError(
+              "only a company admin can update company settings.",
+            );
+          }
+
+          const updated = await forTenant(tenant, async (client) => {
+            const result = await client.query<{
+              currency: string;
+              fiscal_year_start: number;
+              sales_threshold: string;
+            }>(
+              `INSERT INTO public.company_settings
+                 (org_id, currency, fiscal_year_start, sales_threshold, updated_at)
+               VALUES ($1, $2, $3, $4, now())
+               ON CONFLICT (org_id)
+               DO UPDATE SET currency = EXCLUDED.currency,
+                             fiscal_year_start = EXCLUDED.fiscal_year_start,
+                             sales_threshold = EXCLUDED.sales_threshold,
+                             updated_at = now()
+               RETURNING currency, fiscal_year_start, sales_threshold::text AS sales_threshold`,
+              [tenant.orgId, currency, fiscal_year_start, sales_threshold.toFixed(2)],
+            );
+            return result.rows[0];
+          });
+
+          const output = companySettingsSchema.parse(updated);
+          await env.SETTINGS_KV.delete(tenantKey(tenant, "settings"));
+
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite a company member",
+      description:
+        "Create an invitation for a user to join the signed-in company with the given role. No email is sent; share the returned accept URL with the invitee. Only company admins can use this tool.",
+      inputSchema: inviteMemberInputSchema,
+      outputSchema: inviteMemberOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ email, role }) =>
+      safely(
+        "Could not create the company invitation.",
+        async () => {
+          if (!hasRole(tenant, "admin")) {
+            return forbiddenError(
+              "only a company admin can invite members.",
+            );
+          }
+
+          const normalizedEmail = email.toLowerCase();
+          const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
+          const authContext = await auth.$context;
+
+          const existingUser = await authContext.adapter.findOne<{ id: string }>({
+            model: "user",
+            where: [{ field: "email", value: normalizedEmail }],
+          });
+          if (existingUser) {
+            const existingMember = await authContext.adapter.findOne<{ id: string }>({
+              model: "member",
+              where: [
+                { field: "organizationId", value: tenant.orgId },
+                { field: "userId", value: existingUser.id },
+              ],
+            });
+            if (existingMember) {
+              return toolError("That user is already a member of this company.");
+            }
+          }
+
+          const invitation = (await authContext.adapter.create({
+            model: "invitation",
+            data: {
+              organizationId: tenant.orgId,
+              email: normalizedEmail,
+              role,
+              status: "pending",
+              expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+              createdAt: new Date(),
+              inviterId: tenant.userId,
+            },
+          })) as { id: string; email: string; role: string };
+
+          const output = inviteMemberOutputSchema.parse({
+            invitation_id: invitation.id,
+            email: normalizedEmail,
+            role,
+            accept_url: new URL(`/invitations/${invitation.id}`, AUTH_ORIGIN).href,
+            note:
+              "No email was sent. Share the accept_url with the invitee; they must sign in with a verified email matching this address.",
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove a company member",
+      description:
+        "Remove a member from the signed-in company by email address. Their access token is refused on their next call. Only company admins can use this tool.",
+      inputSchema: removeMemberInputSchema,
+      outputSchema: removeMemberOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ email }) =>
+      safely(
+        "Could not remove the company member.",
+        async () => {
+          if (!hasRole(tenant, "admin")) {
+            return forbiddenError(
+              "only a company admin can remove members.",
+            );
+          }
+
+          const normalizedEmail = email.toLowerCase();
+          const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
+          const authContext = await auth.$context;
+
+          const targetUser = await authContext.adapter.findOne<{
+            id: string;
+            email: string;
+          }>({
+            model: "user",
+            where: [{ field: "email", value: normalizedEmail }],
+          });
+          if (!targetUser) {
+            return toolError("Member not found in your company.");
+          }
+          if (targetUser.id === tenant.userId) {
+            return toolError("You cannot remove yourself from the company.");
+          }
+
+          const membership = await authContext.adapter.findOne<{
+            id: string;
+            role: string;
+          }>({
+            model: "member",
+            where: [
+              { field: "organizationId", value: tenant.orgId },
+              { field: "userId", value: targetUser.id },
+            ],
+          });
+          if (!membership) {
+            return toolError("Member not found in your company.");
+          }
+          if (membership.role === "owner" && tenant.role !== "owner") {
+            return forbiddenError("only a company owner can remove an owner.");
+          }
+
+          await authContext.adapter.delete({
+            model: "member",
+            where: [{ field: "id", value: membership.id }],
+          });
+
+          const output = removeMemberOutputSchema.parse({
+            removed_email: normalizedEmail,
+            message: "Member removed. Their access token will be refused on the next call.",
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
   return server;
 }
 
@@ -813,6 +1272,12 @@ export default {
     }
     if (pathname === "/consent") {
       return safelyHandleAuth(() => handleConsentPage(request));
+    }
+    const invitationMatch = /^\/invitations\/([^/]+)$/.exec(pathname);
+    if (invitationMatch) {
+      return safelyHandleAuth(() =>
+        handleInvitationPage(request, decodeURIComponent(invitationMatch[1]))
+      );
     }
     if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/")) {
       return safelyHandleAuth(() =>

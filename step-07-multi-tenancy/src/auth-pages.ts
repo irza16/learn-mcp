@@ -149,3 +149,61 @@ export function consentPage(clientName: string, redirectHost: string, scopes: st
 </body>
 </html>`;
 }
+
+export function invitationPage(options: {
+  invitationId: string;
+  companyName: string;
+  role: string;
+  invitedEmail: string;
+  signedInEmail: string | null;
+  emailVerified: boolean;
+  status: string;
+  expired: boolean;
+}) {
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[character] ?? character);
+
+  const canAccept =
+    options.status === "pending" &&
+    !options.expired &&
+    options.signedInEmail !== null &&
+    options.emailVerified &&
+    options.signedInEmail.toLowerCase() === options.invitedEmail.toLowerCase();
+
+  let notice = "";
+  if (options.status !== "pending") {
+    notice = `<p>This invitation has already been ${escapeHtml(options.status)}.</p>`;
+  } else if (options.expired) {
+    notice = "<p>This invitation has expired.</p>";
+  } else if (options.signedInEmail === null) {
+    notice = `<p>Sign in with <strong>${escapeHtml(options.invitedEmail)}</strong> on <a href="/sign-in">/sign-in</a>, then return to this page to accept.</p>`;
+  } else if (!options.emailVerified) {
+    notice = "<p>Your email address must be verified before you can accept this invitation.</p>";
+  } else if (options.signedInEmail.toLowerCase() !== options.invitedEmail.toLowerCase()) {
+    notice = `<p>This invitation is for <strong>${escapeHtml(options.invitedEmail)}</strong>, but you are signed in as <strong>${escapeHtml(options.signedInEmail)}</strong>.</p>`;
+  }
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Company Invitation — Stockroom</title>
+</head>
+<body>
+  <main>
+    <h1>Join ${escapeHtml(options.companyName)}</h1>
+    <p>Role: <strong>${escapeHtml(options.role)}</strong></p>
+    <p>Invited email: <code>${escapeHtml(options.invitedEmail)}</code></p>
+    ${notice}
+    ${canAccept ? `<form method="post" action="/invitations/${encodeURIComponent(options.invitationId)}"><button type="submit">Accept invitation</button></form>` : ""}
+  </main>
+</body>
+</html>`;
+}

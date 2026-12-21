@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { parseTenantRouteRow } from "../src/db/client";
 import {
   hasRole,
   parseRole,
-  parseTier,
   tenantEnvelope,
   tenantFromAuthInfo,
   tenantKey,
@@ -100,12 +100,38 @@ describe("roles and tiers", () => {
     expect(hasRole({ ...ctx, role: "member" }, "admin")).toBe(false);
   });
 
-  it("reads the enterprise tier from metadata and defaults to shared", () => {
-    expect(parseTier('{"tier":"enterprise"}')).toBe("enterprise");
-    expect(parseTier('{"tier":"shared"}')).toBe("shared");
-    expect(parseTier('{"tier":"platinum"}')).toBe("shared");
-    expect(parseTier(null)).toBe("shared");
-    expect(parseTier("not json")).toBe("shared");
+  it("parses tenant routes from public.tenants rows and defaults unlisted companies to shared", () => {
+    expect(parseTenantRouteRow(null)).toEqual({
+      tier: "shared",
+      databaseBinding: "HYPERDRIVE",
+    });
+    expect(
+      parseTenantRouteRow({ tier: "shared", database_binding: "HYPERDRIVE" }),
+    ).toEqual({
+      tier: "shared",
+      databaseBinding: "HYPERDRIVE",
+    });
+    expect(
+      parseTenantRouteRow({
+        tier: "enterprise",
+        database_binding: "HYPERDRIVE_ENTERPRISE",
+      }),
+    ).toEqual({
+      tier: "enterprise",
+      databaseBinding: "HYPERDRIVE_ENTERPRISE",
+    });
+    expect(() =>
+      parseTenantRouteRow({ tier: "enterprise", database_binding: "HYPERDRIVE" }),
+    ).toThrow(/dedicated database binding/);
+    expect(() =>
+      parseTenantRouteRow({
+        tier: "shared",
+        database_binding: "HYPERDRIVE_ENTERPRISE",
+      }),
+    ).toThrow(/shared HYPERDRIVE binding/);
+    expect(() =>
+      parseTenantRouteRow({ tier: "platinum", database_binding: "HYPERDRIVE" }),
+    ).toThrow(/Unrecognised tenant tier/);
   });
 });
 

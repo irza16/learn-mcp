@@ -14,6 +14,12 @@ export default defineConfig({
 			HYPERDRIVE: bindings.hyperdrive({
 				id: "1186ae2882e1412280a244e9f88a9c88",
 			}),
+			HYPERDRIVE_ENTERPRISE: bindings.hyperdrive({
+				id: "e7ad23e0b64c47e3b21242a8b1acf6e3",
+			}),
+			SETTINGS_KV: bindings.kv({
+				id: "df75aeecfe7e46c2b682c8b9274ed726",
+			}),
 		},
 	},
 });

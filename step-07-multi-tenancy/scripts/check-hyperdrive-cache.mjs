@@ -8,15 +8,19 @@ const projectDirectory = path.resolve(
   "..",
 );
 
+const PLACEHOLDER_ID = /^0+$/;
+
 async function main() {
   const config = await readFile(
     path.join(projectDirectory, "cloudflare.config.ts"),
     "utf8",
   );
-  const binding = /HYPERDRIVE\s*:\s*bindings\.hyperdrive\(\s*\{[\s\S]*?id\s*:\s*["']([^"']+)["']/.exec(
-    config,
-  );
-  if (!binding) {
+  const matches = [
+    ...config.matchAll(
+      /(\w+)\s*:\s*bindings\.hyperdrive\(\s*\{[\s\S]*?id\s*:\s*["']([^"']+)["']/g,
+    ),
+  ];
+  if (matches.length === 0) {
     throw new Error("HYPERDRIVE binding is missing from cloudflare.config.ts.");
   }
 
@@ -26,35 +30,51 @@ async function main() {
     ".bin",
     process.platform === "win32" ? "cf.cmd" : "cf",
   );
-  const result = spawnSync(
-    cfBin,
-    ["hyperdrive", "get", binding[1]],
-    { cwd: projectDirectory, encoding: "utf8", windowsHide: true, shell: process.platform === "win32" },
-  );
-  if (result.error || result.status !== 0) {
-    throw new Error("Could not inspect the Hyperdrive config with cf.");
+
+  let checked = 0;
+  for (const [, bindingName, id] of matches) {
+    if (PLACEHOLDER_ID.test(id.replace(/-/g, ""))) {
+      console.log(`Skipping placeholder Hyperdrive ID on ${bindingName}.`);
+      continue;
+    }
+
+    const result = spawnSync(cfBin, ["hyperdrive", "get", id], {
+      cwd: projectDirectory,
+      encoding: "utf8",
+      windowsHide: true,
+      shell: process.platform === "win32",
+    });
+    if (result.error || result.status !== 0) {
+      throw new Error(`Could not inspect ${bindingName} with cf.`);
+    }
+
+    const start = result.stdout.indexOf("{");
+    const end = result.stdout.lastIndexOf("}");
+    if (start < 0 || end < start) {
+      throw new Error(`cf returned an unreadable config for ${bindingName}.`);
+    }
+
+    const remoteConfig = JSON.parse(result.stdout.slice(start, end + 1));
+    if (remoteConfig.caching?.disabled !== true) {
+      throw new Error(
+        `Hyperdrive query caching is not confirmed disabled on ${bindingName}.`,
+      );
+    }
+    checked += 1;
   }
 
-  const start = result.stdout.indexOf("{");
-  const end = result.stdout.lastIndexOf("}");
-  if (start < 0 || end < start) {
-    throw new Error("cf returned an unreadable Hyperdrive config.");
+  if (checked === 0) {
+    throw new Error("HYPERDRIVE binding has only placeholder IDs.");
   }
 
-  const remoteConfig = JSON.parse(result.stdout.slice(start, end + 1));
-  if (remoteConfig.caching?.disabled !== true) {
-    throw new Error("Hyperdrive query caching is not confirmed disabled.");
-  }
-
-  console.log("Hyperdrive query caching is disabled.");
+  console.log(`Hyperdrive query caching is disabled on ${checked} binding(s).`);
 }
 
 main().catch((error) => {
-  const message = error instanceof Error &&
-      error.message.startsWith("HYPERDRIVE binding")
-    ? error.message
-    : error instanceof Error &&
-        error.message.startsWith("Hyperdrive query caching")
+  const message =
+    error instanceof Error &&
+    (error.message.startsWith("HYPERDRIVE binding") ||
+      error.message.startsWith("Hyperdrive query caching"))
       ? error.message
       : "Hyperdrive cache check failed.";
   console.error(message);

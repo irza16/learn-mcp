@@ -488,14 +488,41 @@ describe("tenant isolation data matrix", () => {
     );
   });
 
-  it("requires every tool database query in src/ to run inside forTenant", async () => {
+  it("requires every tool database query in src/ to run inside forTenant and nothing outside the router to touch Hyperdrive", async () => {
     const srcDirectory = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       "..",
       "src",
     );
     const dbDirectory = path.join(srcDirectory, "db");
-    const sourceFiles = (await listSourceFiles(srcDirectory)).filter(
+    const routerFile = path.join(dbDirectory, "router.ts");
+    const allSourceFiles = await listSourceFiles(srcDirectory);
+
+    expect(allSourceFiles).toContain(routerFile);
+    for (const filePath of allSourceFiles) {
+      if (filePath === routerFile) continue;
+      const contents = await readFile(filePath, "utf8");
+      const relative = path.relative(srcDirectory, filePath);
+      expect(
+        contents,
+        `${relative} must not touch Hyperdrive bindings outside src/db/router.ts`,
+      ).not.toMatch(/\bHYPERDRIVE(?:_ENTERPRISE)?\b|\bHyperdrive\b/);
+    }
+
+    for (const toolFile of [
+      "index.ts",
+      "queries.ts",
+      "order-queries.ts",
+      "order-cursor.ts",
+    ]) {
+      const contents = await readFile(path.join(srcDirectory, toolFile), "utf8");
+      expect(
+        contents,
+        `${toolFile} must not know or check the tenant tier`,
+      ).not.toMatch(/\.\s*tier\b|\{\s*[^}]*\btier\b[^}]*\}\s*=/);
+    }
+
+    const sourceFiles = allSourceFiles.filter(
       (filePath) => !filePath.startsWith(dbDirectory + path.sep),
     );
 

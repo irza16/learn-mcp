@@ -1,6 +1,17 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
+const UNCONFIGURED_ENTERPRISE_URL =
+  "postgres://unconfigured:unconfigured@127.0.0.1:1/unconfigured";
+
+const configuredEnterpriseUrl =
+  process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE?.trim() ||
+  process.env.ENTERPRISE_DEV_URL?.trim() ||
+  "";
+
+process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE =
+  configuredEnterpriseUrl || UNCONFIGURED_ENTERPRISE_URL;
+
 export default defineConfig({
   test: {
     testTimeout: 30000,
@@ -23,6 +34,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           BETTER_AUTH_SECRET: "test-only-secret-with-at-least-32-characters",
+          ENTERPRISE_DB_CONFIGURED: configuredEnterpriseUrl.length > 0,
         },
       },
     }),

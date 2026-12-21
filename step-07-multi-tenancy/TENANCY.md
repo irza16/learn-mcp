@@ -26,7 +26,8 @@
 ## 4. Invitation Limit
 
 - This server sends no email.
-- An organization invitation can only be accepted by a signed-in user whose **verified email address** matches the email on the invitation.
+- Admins create invitations with `invite_member` (written through Better Auth's database adapter inside the tenant context) and share the `/invitations/<id>` link out of band.
+- An organization invitation can only be accepted on `/invitations/<id>` by a signed-in user whose **verified email address** (`emailVerified = true`) matches the email on the invitation.
 
 ## 5. Test Results
 
