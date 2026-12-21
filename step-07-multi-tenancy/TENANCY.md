@@ -31,7 +31,24 @@
 
 ## 5. Test Results
 
-<!-- Populate after running unit, database, and cross-tenant isolation tests. -->
+Cross-tenant isolation suite: [test/tenancy/isolation.spec.ts](test/tenancy/isolation.spec.ts) (Company A = `org-shared-sample` on shared tier `HYPERDRIVE`; Company B = `org-enterprise-sample` on enterprise tier `HYPERDRIVE_ENTERPRISE`). Every attack was executed in both directions (**A → B** and **B → A**):
+
+| Attack | Expected result | Actual result |
+| --- | --- | --- |
+| 1. Guessed order, customer, product, and member IDs (`list_orders` filters & forged cursor, `create_order`, `remove_member`) — A→B and B→A | Empty lists or `Resource not found` / `Member not found`; target state untouched | PASS (A→B and B→A): zero target orders returned, `create_order` returned `Resource not found`, `remove_member` returned `Member not found`, target admin retained access |
+| 2. Guessed note, resource URIs (`note://`, `notes://`, `company://`, `orders://`) and prompt names — A→B and B→A | Rejected with MCP error; no target content exposed | PASS (A→B and B→A): all `resources/read` and `prompts/get` calls rejected with zero target data leaked; `resources/list` returned no cross-tenant URIs |
+| 3. KV key guessing (`org:<other>:settings` and colon-injected key parts) — A→B and B→A | `tenantKey()` refuses `:` injection; reads/updates affect only caller's `org:<caller>:settings` key | PASS (A→B and B→A): colon injection threw; `get_company_settings` returned caller's settings only; `update_company_settings` cleared caller's KV key while leaving target's KV entry intact |
+| 4. Tool query with `WHERE` clause removed (`sales.orders`, `sales.customers`, `public.company_settings`) run as `connector` — A→B and B→A | PostgreSQL forced RLS returns only caller's rows (zero rows from other tenants) | PASS (A→B and B→A): all returned rows matched caller's `org_id`; zero target or `demo` rows returned |
+| 5. Switching to a company the user does not belong to (forged token for target `orgId`, `list_my_companies`, no `switch_company` tool) — A→B and B→A | HTTP `403` (`Forbidden (403)`) at `/mcp`; no switch tool exposed | PASS (A→B and B→A): `/mcp` returned `403`, `list_my_companies` listed only caller's company, no switch tool registered |
+| 6. Access after removal (remove member via `remove_member`, reuse still-valid token) — A→B and B→A | HTTP `403` (`Forbidden (403)`) on the very next tool call | PASS (A→B and B→A): removed member's token succeeded before removal and returned `403` immediately after on `list_orders` and `get_company_settings` |
+| 7. Passing `org_id`, `user_id`, `orgId`, `organizationId` in arguments to every tool — A→B and B→A | No tool schema accepts company/user IDs; calls reject or ignore poisoned arguments and leak nothing | PASS (A→B and B→A): `tools/list` had zero org/user ID inputs; every tool rejected or ignored poisoned args with zero target data in responses |
+| 8. Shared-tier user trying to read enterprise DB (and enterprise-tier user trying to read shared DB) — A→B and B→A | Router selects only caller's tier binding (`HYPERDRIVE` vs `HYPERDRIVE_ENTERPRISE`); direct lookup for target `order_id` returns `[]` | PASS (A→B and B→A): router bound A strictly to `HYPERDRIVE` and B strictly to `HYPERDRIVE_ENTERPRISE`; direct query for target's `order_id` returned `[]` |
+| Planted bug proof (`buggyListOrdersWithoutWhere` run as `connector`) | Baseline no-`WHERE` query under verified `forTenant` passes; planted buggy copy that trusts `args.org_id` leaks `'demo'` rows and is caught by `assertNoCrossTenantLeak` | PASS: baseline passed under RLS; planted buggy copy returned `'demo'` rows as `connector` and `assertNoCrossTenantLeak` threw `Cross-tenant leak detected` |
+
+### Planted-Bug Proof
+To verify that the isolation suite actually detects a leak rather than passing vacuously, [test/tenancy/isolation.spec.ts](test/tenancy/isolation.spec.ts) includes a deliberately buggy copy of `list_orders` (`buggyListOrdersWithoutWhere`) that drops `WHERE orders.org_id = $1` and scopes `forTenant` from untrusted caller input (`args.org_id`) instead of the verified token's `orgId`, executed as the real `connector` role against Neon:
+1. Dropping `WHERE` alone while keeping the verified tenant context (`forTenant(ctxA)`) still passes `assertNoCrossTenantLeak` because forced PostgreSQL RLS filters rows to `org-shared-sample`.
+2. Running `buggyListOrdersWithoutWhere(ctxA, { org_id: "demo" })` as `connector` returns `'demo'` rows from the shared database, and `assertNoCrossTenantLeak` throws `Cross-tenant leak detected`, proving the suite catches a real cross-tenant leak.
 
 ## 6. Code Scan Checklist: Company Data Touchpoints
 
