@@ -1,14 +1,14 @@
 {
-  "name": "learn-mcp-step-06",
+  "name": "learn-mcp-step-07",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "cf dev",
     "test": "node --env-file=.dev.vars ./node_modules/vitest/vitest.mjs run",
     "test:db": "node --env-file=.env.migrate ./node_modules/vitest/vitest.mjs run --config vitest.db.config.ts",
     "hyperdrive:check": "node scripts/check-hyperdrive-cache.mjs",
-    "deploy": "wrangler deploy",
-    "typecheck": "wrangler types && tsc",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
     "db:migrate": "node scripts/migrate.mjs",
     "seed:org": "node scripts/seed-org.mjs"
   },
@@ -22,11 +22,13 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@cloudflare/vitest-plugin": "^1.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "8.23.1",
+    "cf": "^1.2.0",
     "typescript": "7.0.2",
-    "vitest": "^4.1.0",
-    "wrangler": "^4.0.0"
+    "vite": "^7.0.0",
+    "vitest": "^4.1.0"
   }
 }
