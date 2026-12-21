@@ -207,3 +207,49 @@ export function invitationPage(options: {
 </body>
 </html>`;
 }
+
+export function companyPickerPage(options: {
+  oauthQuery: string;
+  companies: { id: string; name: string; role: string }[];
+}) {
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[character] ?? character);
+
+  const items = options.companies
+    .map(
+      (company, index) => `<li>
+      <label>
+        <input type="radio" name="organizationId" value="${escapeHtml(company.id)}"${index === 0 ? " checked" : ""} required>
+        <strong>${escapeHtml(company.name)}</strong> (${escapeHtml(company.role)})
+      </label>
+    </li>`,
+    )
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choose a company — Stockroom</title>
+</head>
+<body>
+  <main>
+    <h1>Choose a company</h1>
+    <p>Pick the company this connection will speak for. To work in another company later, reconnect and choose it here.</p>
+    <form method="post" action="/post-login?${escapeHtml(options.oauthQuery)}">
+      <ul>
+        ${items}
+      </ul>
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+</body>
+</html>`;
+}

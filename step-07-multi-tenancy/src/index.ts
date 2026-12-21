@@ -9,7 +9,7 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { createMcpHandler } from "agents/mcp/server";
 import { MCP_RESOURCE_URL, AUTH_ISSUER_URL, AUTH_ORIGIN } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
-import { consentPage, invitationPage, signInPage } from "./auth-pages";
+import { companyPickerPage, consentPage, invitationPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
 import { hasRole, resolveTenant, tenantFromAuthInfo, tenantKey } from "./tenant";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
@@ -314,14 +314,21 @@ async function personalOrganizationSlug(userId: string) {
   return `personal-${suffix}`;
 }
 
-async function ensurePersonalOrganization(
+async function listUserCompanies(userId: string) {
+  const result = await env.AUTH_DB.prepare(
+    'SELECT "organization"."id" AS "id", "organization"."name" AS "name", "member"."role" AS "role" ' +
+      'FROM "member" JOIN "organization" ON "organization"."id" = "member"."organizationId" ' +
+      'WHERE "member"."userId" = ? ORDER BY "organization"."name"',
+  ).bind(userId).all<{ id: string; name: string; role: string }>();
+  return result.results;
+}
+
+async function createPersonalOrganizationForUser(
   auth: ReturnType<typeof createWorkerAuth>,
   request: Request,
+  userId: string,
 ) {
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) return null;
-
-  const slug = await personalOrganizationSlug(session.user.id);
+  const slug = await personalOrganizationSlug(userId);
   let organizations = await auth.api.listOrganizations({ headers: request.headers });
   let personal = organizations.find((organization) => organization.slug === slug);
 
@@ -345,27 +352,19 @@ async function ensurePersonalOrganization(
   if (!personal) {
     throw new Error("Could not create or find the user's personal company.");
   }
-
-  await auth.api.setActiveOrganization({
-    headers: request.headers,
-    body: { organizationId: personal.id },
-  });
-  return session;
+  return personal.id;
 }
 
-async function handlePostLogin(request: Request) {
-  if (request.method !== "GET") return new Response("Method not allowed.", { status: 405 });
-
-  const oauthQuery = await getVerifiedOAuthQuery(request);
-  if (oauthQuery === null) return new Response("Invalid or expired OAuth request.", { status: 400 });
-
-  const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
-  const session = await ensurePersonalOrganization(auth, request);
-  if (!session) {
-    const signInUrl = new URL("/sign-in", AUTH_ISSUER_URL);
-    signInUrl.search = new URL(request.url).search;
-    return Response.redirect(signInUrl.href, 303);
-  }
+async function bindOrganizationAndContinue(
+  auth: ReturnType<typeof createWorkerAuth>,
+  request: Request,
+  organizationId: string,
+  oauthQuery: string,
+) {
+  await auth.api.setActiveOrganization({
+    headers: request.headers,
+    body: { organizationId },
+  });
 
   const result = await auth.api.oauth2Continue({
     headers: request.headers,
@@ -375,6 +374,76 @@ async function handlePostLogin(request: Request) {
     new URL(result.url, new URL(AUTH_ISSUER_URL).origin).href,
     303,
   );
+}
+
+async function readPostedOrganizationId(request: Request): Promise<string | null> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const body = (await request.json().catch(() => null)) as {
+      organizationId?: unknown;
+    } | null;
+    return typeof body?.organizationId === "string" && body.organizationId.trim()
+      ? body.organizationId.trim()
+      : null;
+  }
+  const form = await request.formData().catch(() => null);
+  const value = form?.get("organizationId");
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+async function handlePostLogin(request: Request) {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response("Method not allowed.", { status: 405 });
+  }
+
+  const oauthQuery = await getVerifiedOAuthQuery(request);
+  if (oauthQuery === null) {
+    return new Response("Invalid or expired OAuth request.", { status: 400 });
+  }
+
+  const auth = createWorkerAuth(env.AUTH_DB, env.BETTER_AUTH_SECRET);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    const signInUrl = new URL("/sign-in", AUTH_ISSUER_URL);
+    signInUrl.search = new URL(request.url).search;
+    return Response.redirect(signInUrl.href, 303);
+  }
+
+  if (request.method === "POST") {
+    const organizationId = await readPostedOrganizationId(request);
+    if (!organizationId) {
+      return new Response("Choose a company to continue.", { status: 400 });
+    }
+
+    // Re-check membership on the server: never trust the posted organizationId.
+    const membership = await env.AUTH_DB.prepare(
+      'SELECT "organizationId" FROM "member" WHERE "userId" = ? AND "organizationId" = ? LIMIT 1',
+    ).bind(session.user.id, organizationId).first<{ organizationId: string }>();
+    if (!membership) {
+      return new Response(
+        "Forbidden (403): you are not a member of that company.",
+        { status: 403 },
+      );
+    }
+
+    return bindOrganizationAndContinue(auth, request, organizationId, oauthQuery);
+  }
+
+  const companies = await listUserCompanies(session.user.id);
+  if (companies.length === 0) {
+    const personalId = await createPersonalOrganizationForUser(
+      auth,
+      request,
+      session.user.id,
+    );
+    return bindOrganizationAndContinue(auth, request, personalId, oauthQuery);
+  }
+
+  if (companies.length === 1) {
+    return bindOrganizationAndContinue(auth, request, companies[0].id, oauthQuery);
+  }
+
+  return htmlResponse(companyPickerPage({ oauthQuery, companies }));
 }
 
 async function handleConsentPage(request: Request) {
