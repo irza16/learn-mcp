@@ -31,10 +31,12 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       config: true,
+      remoteBindings: false,
       miniflare: {
         bindings: {
           BETTER_AUTH_SECRET: "test-only-secret-with-at-least-32-characters",
           ENTERPRISE_DB_CONFIGURED: configuredEnterpriseUrl.length > 0,
+          USE_TEST_EMBEDDER: "true",
         },
       },
     }),

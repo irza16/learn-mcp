@@ -20,6 +20,7 @@ export default defineConfig({
 			SETTINGS_KV: bindings.kv({
 				id: "d2f16309ffdd47d9a6ce9ff4ab1be1af",
 			}),
+			AI: bindings.ai(),
 		},
 	},
 });
