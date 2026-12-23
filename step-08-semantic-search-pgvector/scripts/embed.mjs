@@ -120,21 +120,21 @@ async function embedAll(texts, credentials) {
   return results;
 }
 
-function parseNumberedPolicy(contents, filePath) {
+export function parsePolicyRules(contents, filePath = "<input>") {
   const passages = [];
   const lines = contents.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
-    const match = /^(\d+)\.\s+(.+)$/.exec(trimmed);
-    if (!match) {
-      throw new SafeInputError(
-        `Expected numbered rule ("N. ...") on line ${i + 1} of ${filePath}.`,
-      );
-    }
+    // Skip Markdown headings (# Title, ## Section, etc.) so only rules become passages.
+    if (/^#{1,6}(?:\s|$)/.test(trimmed)) continue;
+
+    const cleaned = trimmed.replace(/^(?:\d+[.)]|[-*])\s+/, "").trim();
+    if (!cleaned) continue;
+
     passages.push({
       line: i + 1,
-      content: match[2].trim(),
+      content: cleaned,
     });
   }
   if (passages.length === 0) {
@@ -161,7 +161,7 @@ async function loadPoliciesForOrg(client, orgId, credentials) {
   for (const filename of files) {
     const filePath = path.join(orgPolicyDir, filename);
     const raw = await readFile(filePath, "utf8");
-    const passages = parseNumberedPolicy(raw, filePath);
+    const passages = parsePolicyRules(raw, filePath);
     const vectors = await embedAll(
       passages.map((p) => p.content),
       credentials,
@@ -352,13 +352,19 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  const message =
-    error instanceof SafeInputError
-      ? error.message
-      : error instanceof Error
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  main().catch((error) => {
+    const message =
+      error instanceof SafeInputError
         ? error.message
-        : "Embedding script failed.";
-  console.error(message);
-  process.exit(1);
-});
+        : error instanceof Error
+          ? error.message
+          : "Embedding script failed.";
+    console.error(message);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,95 @@
+{
+  "model": "@cf/baai/bge-m3",
+  "real_model": {
+    "threshold": 0.55,
+    "baseline": {
+      "found_in_top_3": 10,
+      "total_answerable": 10,
+      "correct_abstentions": 2,
+      "total_abstain": 2
+    }
+  },
+  "test_embedder": {
+    "threshold": 0.12,
+    "baseline": {
+      "found_in_top_3": 7,
+      "total_answerable": 10,
+      "correct_abstentions": 2,
+      "total_abstain": 2
+    }
+  },
+  "questions": [
+    {
+      "id": "shared-1",
+      "org_id": "org-shared-sample",
+      "question": "How much of a price cut can a regular salesperson give without asking a boss?",
+      "expected": { "document": "discounts.md", "line": 1 }
+    },
+    {
+      "id": "shared-2",
+      "org_id": "org-shared-sample",
+      "question": "What is the biggest price reduction a brand-new buyer can get on their early purchases?",
+      "expected": { "document": "discounts.md", "line": 4 }
+    },
+    {
+      "id": "shared-3",
+      "org_id": "org-shared-sample",
+      "question": "A client already broke the seal on a box — can they send it back for cash or only credit?",
+      "expected": { "document": "returns.md", "line": 2 }
+    },
+    {
+      "id": "shared-4",
+      "org_id": "org-shared-sample",
+      "question": "Who pays the courier fee when a customer sends an unwanted item back?",
+      "expected": { "document": "returns.md", "line": 5 }
+    },
+    {
+      "id": "shared-5",
+      "org_id": "org-shared-sample",
+      "question": "What happens if a buyer misses their invoice deadline by two weeks?",
+      "expected": { "document": "credit-terms.md", "line": 4 }
+    },
+    {
+      "id": "shared-6",
+      "org_id": "org-shared-sample",
+      "question": "How many days of paid parental leave do warehouse staff get?",
+      "expected": "abstain"
+    },
+    {
+      "id": "ent-1",
+      "org_id": "org-enterprise-sample",
+      "question": "Up to what percentage can an account rep reduce an enterprise order on their own?",
+      "expected": { "document": "discounts.md", "line": 1 }
+    },
+    {
+      "id": "ent-2",
+      "org_id": "org-enterprise-sample",
+      "question": "Do hospitals or drug distributors qualify for 60-day payment windows?",
+      "expected": { "document": "credit-terms.md", "line": 2 }
+    },
+    {
+      "id": "ent-3",
+      "org_id": "org-enterprise-sample",
+      "question": "What happens if a chilled container arrives failing its temperature check?",
+      "expected": { "document": "returns.md", "line": 3 }
+    },
+    {
+      "id": "ent-4",
+      "org_id": "org-enterprise-sample",
+      "question": "Does a client need a tracking authorization code before mailing hardware back to our depot?",
+      "expected": { "document": "returns.md", "line": 4 }
+    },
+    {
+      "id": "ent-5",
+      "org_id": "org-enterprise-sample",
+      "question": "Is there a bonus for paying an enterprise bill automatically via ACH within ten days?",
+      "expected": { "document": "credit-terms.md", "line": 5 }
+    },
+    {
+      "id": "ent-6",
+      "org_id": "org-enterprise-sample",
+      "question": "What is the office dress code for visitors touring our warehouse?",
+      "expected": "abstain"
+    }
+  ]
+}

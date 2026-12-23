@@ -11,10 +11,16 @@ const runId = crypto.randomUUID();
 const orgA = `retrieval-org-a-${runId}`;
 const orgB = `retrieval-org-b-${runId}`;
 const userA = `retrieval-user-a-${runId}`;
+const adminA = `retrieval-admin-a-${runId}`;
+const ownerA = `retrieval-owner-a-${runId}`;
 const userB = `retrieval-user-b-${runId}`;
+const adminB = `retrieval-admin-b-${runId}`;
 
 let tokenA: string;
+let adminTokenA: string;
+let ownerTokenA: string;
 let tokenB: string;
+let adminTokenB: string;
 let dbClient: Client | undefined;
 
 type ToolCallResult = {
@@ -55,12 +61,20 @@ async function createAccessToken(userId: string, orgId: string) {
   return result.token;
 }
 
-async function addMembership(orgId: string, userId: string, label: string) {
-  await env.AUTH_DB.prepare(
-    'INSERT INTO "organization" ("id", "name", "slug", "createdAt") VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
-  )
-    .bind(orgId, `Retrieval Org ${label}`, `retrieval-${label}-${runId}`)
-    .run();
+async function addMembership(
+  orgId: string,
+  userId: string,
+  label: string,
+  role: "member" | "admin" | "owner" = "member",
+  createOrg = true,
+) {
+  if (createOrg) {
+    await env.AUTH_DB.prepare(
+      'INSERT INTO "organization" ("id", "name", "slug", "createdAt") VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
+    )
+      .bind(orgId, `Retrieval Org ${label}`, `retrieval-${label}-${runId}`)
+      .run();
+  }
   await env.AUTH_DB.prepare(
     'INSERT INTO "user" ("id", "name", "email", "emailVerified", "createdAt", "updatedAt") VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
   )
@@ -69,7 +83,7 @@ async function addMembership(orgId: string, userId: string, label: string) {
   await env.AUTH_DB.prepare(
     'INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt") VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)',
   )
-    .bind(`member-${label}-${runId}`, orgId, userId, "member")
+    .bind(`member-${label}-${runId}`, orgId, userId, role)
     .run();
 }
 
@@ -200,10 +214,16 @@ async function cleanupOrg(orgId: string) {
 
 beforeAll(async () => {
   await env.AUTH_DB.exec(authMigration);
-  await addMembership(orgA, userA, "a");
-  await addMembership(orgB, userB, "b");
+  await addMembership(orgA, userA, "a", "member", true);
+  await addMembership(orgA, adminA, "a-admin", "admin", false);
+  await addMembership(orgA, ownerA, "a-owner", "owner", false);
+  await addMembership(orgB, userB, "b", "member", true);
+  await addMembership(orgB, adminB, "b-admin", "admin", false);
   tokenA = await createAccessToken(userA, orgA);
+  adminTokenA = await createAccessToken(adminA, orgA);
+  ownerTokenA = await createAccessToken(ownerA, orgA);
   tokenB = await createAccessToken(userB, orgB);
+  adminTokenB = await createAccessToken(adminB, orgB);
 
   dbClient = new Client({ connectionString: env.HYPERDRIVE.connectionString });
   dbClient.on("error", () => {
@@ -433,5 +453,193 @@ describe("semantic retrieval tools (connector role + forced RLS)", () => {
     };
     expect(scA.products.every((p) => p.product_id !== `prod-b-${runId}`)).toBe(true);
     expect(JSON.stringify(resA)).not.toContain("Medical Vaccine Cooler");
+  });
+});
+
+describe("add_policy_document (admin-only atomic replacement)", () => {
+  it("sets non-read-only, destructive annotations on add_policy_document", async () => {
+    const response = await callMcp("tools/list", {}, adminTokenA);
+    const tool = (response.result?.tools ?? []).find(
+      (t) => t.name === "add_policy_document",
+    );
+    expect(tool?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+  });
+
+  it("rejects members with a clear 403 error and allows both admin and owner", async () => {
+    const asMember = await callTool(
+      "add_policy_document",
+      {
+        document_id: "member-attempt.md",
+        title: "Member Attempt",
+        content: "1. Members should not be allowed to upload policy documents.",
+      },
+      tokenA,
+    );
+    expect(asMember.result?.isError).toBe(true);
+    expect(asMember.result?.content?.[0]?.text).toContain("403");
+
+    // Verify nothing was written to the database.
+    const rows = await withConnectorTenant(orgA, (client) =>
+      client.query(
+        "SELECT document_id FROM public.policy_documents WHERE org_id = $1 AND document_id = $2",
+        [orgA, "member-attempt.md"],
+      ),
+    );
+    expect(rows.rows).toHaveLength(0);
+
+    // Both admin and owner are treated as admins and succeed.
+    const asOwner = await callTool(
+      "add_policy_document",
+      {
+        document_id: "owner-upload.md",
+        title: "Owner Policy",
+        content: "1. Owners can publish approved company warranty rules.",
+      },
+      ownerTokenA,
+    );
+    expect(asOwner.result?.isError).not.toBe(true);
+    expect(asOwner.result?.structuredContent).toMatchObject({
+      document_id: "owner-upload.md",
+      passage_count: 1,
+    });
+  });
+
+  it("returns clear errors for oversized documents without modifying existing rows", async () => {
+    const tooManyChars = await callTool(
+      "add_policy_document",
+      {
+        document_id: "discounts.md",
+        title: "Oversized",
+        content: "A".repeat(20_001),
+      },
+      adminTokenA,
+    );
+    expect(tooManyChars.result?.isError).toBe(true);
+    expect(tooManyChars.result?.content?.[0]?.text?.toLowerCase()).toContain("too large");
+
+    const tooManyRules = await callTool(
+      "add_policy_document",
+      {
+        document_id: "discounts.md",
+        title: "Too Many Rules",
+        content: Array.from({ length: 51 }, (_, i) => `${i + 1}. Rule number ${i + 1}.`).join("\n"),
+      },
+      adminTokenA,
+    );
+    expect(tooManyRules.result?.isError).toBe(true);
+    expect(tooManyRules.result?.content?.[0]?.text?.toLowerCase()).toContain("too many rules");
+
+    // Existing discounts.md for orgA still has its original 4 passages.
+    const countRes = await withConnectorTenant(orgA, (client) =>
+      client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM public.policy_passages WHERE org_id = $1 AND document_id = $2",
+        [orgA, "discounts.md"],
+      ),
+    );
+    expect(Number(countRes.rows[0]?.count)).toBe(4);
+  });
+
+  it("replaces a document atomically leaving no old lines, while another company's same document_id stays untouched", async () => {
+    // First give orgB its own discounts.md with the exact same document_id.
+    const orgBUpload = await callTool(
+      "add_policy_document",
+      {
+        document_id: "discounts.md",
+        title: "Org B Discounts",
+        content: [
+          "1. Org B enterprise accounts receive up to 22 percent volume rebates.",
+          "2. Org B cold-chain orders qualify for seasonal loyalty credits.",
+          "3. Org B annual agreements include free depot calibration.",
+        ].join("\n"),
+      },
+      adminTokenB,
+    );
+    expect(orgBUpload.result?.isError).not.toBe(true);
+
+    // Now orgA replaces its own discounts.md (originally 4 lines) with a 2-line version.
+    const orgAReplace = await callTool(
+      "add_policy_document",
+      {
+        document_id: "discounts.md",
+        title: "Org A Discounts v2",
+        content: [
+          "1. Standard wholesale orders qualify for up to 6 percent discount.",
+          "2. Repeat seasonal buyers receive an 11 percent loyalty markdown.",
+        ].join("\n"),
+      },
+      adminTokenA,
+    );
+    expect(orgAReplace.result?.isError).not.toBe(true);
+    expect(orgAReplace.result?.structuredContent).toMatchObject({
+      document_id: "discounts.md",
+      title: "Org A Discounts v2",
+      passage_count: 2,
+      replaced_previous: true,
+    });
+
+    // Org A has ONLY the 2 new lines (old lines 3 and 4 are gone).
+    const orgAPassages = await withConnectorTenant(orgA, (client) =>
+      client.query<{ line: number; content: string }>(
+        "SELECT line, content FROM public.policy_passages WHERE org_id = $1 AND document_id = $2 ORDER BY line",
+        [orgA, "discounts.md"],
+      ),
+    );
+    expect(orgAPassages.rows).toHaveLength(2);
+    expect(orgAPassages.rows.map((r) => r.line)).toEqual([1, 2]);
+    expect(orgAPassages.rows.some((r) => r.content.includes("Bulk carton rebates"))).toBe(false);
+
+    // Org B's discounts.md (same document_id) is completely untouched.
+    const orgBPassages = await withConnectorTenant(orgB, (client) =>
+      client.query<{ line: number; content: string }>(
+        "SELECT line, content FROM public.policy_passages WHERE org_id = $1 AND document_id = $2 ORDER BY line",
+        [orgB, "discounts.md"],
+      ),
+    );
+    expect(orgBPassages.rows).toHaveLength(3);
+    expect(orgBPassages.rows[0]?.content).toContain("22 percent volume rebates");
+  });
+
+  it("keeps the previous version intact when an upload fails before or inside the replacement transaction", async () => {
+    // 1. Mid-transaction failure: DELETE followed by an invalid INSERT (line = 0 violates CHECK line > 0)
+    //    must roll back so the previous version of discounts.md stays intact.
+    await expect(
+      withConnectorTenant(orgA, async (client) => {
+        await client.query(
+          "DELETE FROM public.policy_passages WHERE org_id = $1 AND document_id = $2",
+          [orgA, "discounts.md"],
+        );
+        const vec = formatVectorLiteral(deterministicTestEmbed("bad line rule"));
+        await client.query(
+          "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding) VALUES ($1, $2, 0, $3, $4::vector)",
+          [orgA, "discounts.md", "bad line rule", vec],
+        );
+      }),
+    ).rejects.toThrow();
+
+    // 2. Tool-level validation failure on an existing document (blank content) also preserves v2.
+    const blankFail = await callTool(
+      "add_policy_document",
+      {
+        document_id: "discounts.md",
+        title: "Empty Replacement",
+        content: "   \n  \n",
+      },
+      adminTokenA,
+    );
+    expect(blankFail.result?.isError).toBe(true);
+
+    const stillIntact = await withConnectorTenant(orgA, (client) =>
+      client.query<{ line: number; content: string }>(
+        "SELECT line, content FROM public.policy_passages WHERE org_id = $1 AND document_id = $2 ORDER BY line",
+        [orgA, "discounts.md"],
+      ),
+    );
+    expect(stillIntact.rows).toHaveLength(2);
+    expect(stillIntact.rows[0]?.content).toContain("6 percent discount");
   });
 });

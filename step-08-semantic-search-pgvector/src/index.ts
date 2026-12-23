@@ -11,16 +11,22 @@ import { MCP_RESOURCE_URL, AUTH_ISSUER_URL, AUTH_ORIGIN } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
 import { companyPickerPage, consentPage, invitationPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
-import { embedOne, formatVectorLiteral } from "./embeddings";
+import { embed, embedOne, formatVectorLiteral } from "./embeddings";
 import { hasRole, resolveTenant, tenantFromAuthInfo, tenantKey } from "./tenant";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import { createOrderQueries } from "./order-queries";
 import {
+  deletePolicyPassagesSql,
   findProductsSql,
   getPolicySimilarityThreshold,
+  insertPolicyPassageSql,
+  MAX_POLICY_DOCUMENT_CHARS,
+  MAX_POLICY_RULES,
   searchSalesPolicySql,
   shapePolicySearchResult,
   shapeProductSearchResult,
+  splitPolicyIntoRules,
+  upsertPolicyDocumentSql,
   type PolicyPassageRow,
   type ProductMatchRow,
 } from "./retrieval";
@@ -340,6 +346,38 @@ const findProductsOutputSchema = z.object({
     description: z.string().nullable(),
     similarity: z.number(),
   })),
+});
+
+const addPolicyDocumentInputSchema = z.object({
+  document_id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/,
+      "Use letters, numbers, dots, underscores, or hyphens (for example, discounts.md).",
+    )
+    .describe("Stable document identifier for citations (for example, discounts.md)."),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .describe("Human-readable document title (for example, Discounts Policy)."),
+  content: z
+    .string()
+    .describe(
+      `Policy text with one rule per line (max ${MAX_POLICY_DOCUMENT_CHARS} characters, max ${MAX_POLICY_RULES} rules). Replaces any previous version of this document for your company.`,
+    ),
+}).strict();
+
+const addPolicyDocumentOutputSchema = z.object({
+  document_id: z.string(),
+  title: z.string(),
+  passage_count: z.number().int().positive(),
+  replaced_previous: z.boolean(),
+  message: z.string(),
 });
 
 function htmlResponse(html: string) {
@@ -1482,6 +1520,87 @@ function createServer(context: McpRequestContext) {
 
           return {
             content: [{ type: "text", text: summary }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "add_policy_document",
+    {
+      title: "Add or replace a sales policy document",
+      description:
+        "Admin-only tool (company admin or owner). Splits a policy document into one passage per rule, embeds each rule, and atomically replaces any previous version of that document for the signed-in company. The company and role are taken from your authenticated account; do not provide an organization ID.",
+      inputSchema: addPolicyDocumentInputSchema,
+      outputSchema: addPolicyDocumentOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ document_id, title, content }) =>
+      safely(
+        "Could not store the policy document.",
+        async () => {
+          if (!hasRole(tenant, "admin")) {
+            return forbiddenError(
+              "only a company admin or owner can add or replace policy documents.",
+            );
+          }
+
+          const parsed = splitPolicyIntoRules(content);
+          if (!parsed.ok) {
+            return toolError(parsed.error);
+          }
+
+          // Embed before opening the database transaction so Workers AI I/O
+          // never holds a Postgres transaction open and an embedding failure
+          // leaves any previous version of the document untouched.
+          const vectors = await embed(
+            parsed.rules.map((rule) => rule.content),
+            env,
+          );
+          const formattedVectors = vectors.map((vector) =>
+            formatVectorLiteral(vector),
+          );
+
+          const replacedPrevious = await forTenant(tenant, async (client) => {
+            await client.query(upsertPolicyDocumentSql, [
+              tenant.orgId,
+              document_id,
+              title,
+            ]);
+            const deleted = await client.query(deletePolicyPassagesSql, [
+              tenant.orgId,
+              document_id,
+            ]);
+            for (let i = 0; i < parsed.rules.length; i++) {
+              await client.query(insertPolicyPassageSql, [
+                tenant.orgId,
+                document_id,
+                parsed.rules[i].line,
+                parsed.rules[i].content,
+                formattedVectors[i],
+              ]);
+            }
+            return (deleted.rowCount ?? 0) > 0;
+          });
+
+          const output = addPolicyDocumentOutputSchema.parse({
+            document_id,
+            title,
+            passage_count: parsed.rules.length,
+            replaced_previous: replacedPrevious,
+            message: replacedPrevious
+              ? `Replaced ${document_id} (${title}) with ${parsed.rules.length} embedded rule passage(s).`
+              : `Stored ${document_id} (${title}) with ${parsed.rules.length} embedded rule passage(s).`,
+          });
+
+          return {
+            content: [{ type: "text", text: output.message }],
             structuredContent: output,
           };
         },

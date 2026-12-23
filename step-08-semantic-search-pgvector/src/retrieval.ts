@@ -1,8 +1,88 @@
 export const DEFAULT_POLICY_SIMILARITY_THRESHOLD = 0.55;
 export const MAX_POLICY_PASSAGES = 3;
+export const MAX_POLICY_DOCUMENT_CHARS = 20_000;
+export const MAX_POLICY_RULES = 50;
+export const MAX_POLICY_RULE_CHARS = 1_000;
 
 export const POLICY_ABSTAIN_MESSAGE =
   "No company policy passages met the similarity threshold. Tell the user plainly that the company's sales policies do not cover this question, do not guess or invent a rule, and advise checking with a manager.";
+
+export interface PolicyRule {
+  line: number;
+  content: string;
+}
+
+export type SplitPolicyResult =
+  | { ok: true; rules: PolicyRule[] }
+  | { ok: false; error: string };
+
+/**
+ * Splits a policy document into one passage per non-empty rule line, preserving
+ * its 1-based line number for citations and enforcing document/rule size limits.
+ */
+export function splitPolicyIntoRules(rawContent: string): SplitPolicyResult {
+  if (rawContent.length > MAX_POLICY_DOCUMENT_CHARS) {
+    return {
+      ok: false,
+      error: `Policy document is too large (${rawContent.length} characters; maximum is ${MAX_POLICY_DOCUMENT_CHARS}). Split it into smaller documents.`,
+    };
+  }
+
+  const lines = rawContent.split(/\r?\n/);
+  const rules: PolicyRule[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    // Skip Markdown headings (# Title, ## Section, etc.) so only rules become passages.
+    if (/^#{1,6}(?:\s|$)/.test(trimmed)) continue;
+
+    const cleaned = trimmed.replace(/^(?:\d+[.)]|[-*])\s+/, "").trim();
+    if (!cleaned) continue;
+
+    if (cleaned.length > MAX_POLICY_RULE_CHARS) {
+      return {
+        ok: false,
+        error: `Rule on line ${i + 1} is too long (${cleaned.length} characters; maximum is ${MAX_POLICY_RULE_CHARS} per rule).`,
+      };
+    }
+
+    rules.push({ line: i + 1, content: cleaned });
+  }
+
+  if (rules.length === 0) {
+    return {
+      ok: false,
+      error: "Policy document must contain at least one non-empty rule.",
+    };
+  }
+
+  if (rules.length > MAX_POLICY_RULES) {
+    return {
+      ok: false,
+      error: `Policy document has too many rules (${rules.length}; maximum is ${MAX_POLICY_RULES} rules per document).`,
+    };
+  }
+
+  return { ok: true, rules };
+}
+
+export const upsertPolicyDocumentSql = `
+  INSERT INTO public.policy_documents (org_id, document_id, title, updated_at)
+  VALUES ($1, $2, $3, now())
+  ON CONFLICT (org_id, document_id)
+  DO UPDATE SET title = EXCLUDED.title, updated_at = now()
+`;
+
+export const deletePolicyPassagesSql = `
+  DELETE FROM public.policy_passages
+  WHERE org_id = $1 AND document_id = $2
+`;
+
+export const insertPolicyPassageSql = `
+  INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding)
+  VALUES ($1, $2, $3, $4, $5::vector)
+`;
 
 export interface PolicyPassageRow {
   document: string;

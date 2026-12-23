@@ -514,6 +514,15 @@ function describeDirectionalIsolation(
         ["search_sales_policy", { question: "discount limit", ...poison }],
         ["find_products", { query: "cold storage crate", ...poison }],
         [
+          "add_policy_document",
+          {
+            document_id: "poison-policy.md",
+            title: "Poison Policy",
+            content: "1. Poisoned argument must be rejected.",
+            ...poison,
+          },
+        ],
+        [
           "create_order",
           {
             customer_id: attacker.customerId,

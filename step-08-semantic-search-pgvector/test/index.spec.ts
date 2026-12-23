@@ -284,6 +284,7 @@ describe("sales data tools", () => {
         "create_order",
         "search_sales_policy",
         "find_products",
+        "add_policy_document",
       ]),
     );
     const names = tools?.map(({ name }) => name) ?? [];
@@ -309,6 +310,12 @@ describe("sales data tools", () => {
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
+      });
+    expect(tools?.find(({ name }) => name === "add_policy_document")?.annotations)
+      .toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
       });
   });
 

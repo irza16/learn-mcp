@@ -9,6 +9,7 @@ import {
   formatVectorLiteral,
   validateEmbeddingVectors,
 } from "../src/embeddings";
+import { splitPolicyIntoRules } from "../src/retrieval";
 
 function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   let dot = 0;
@@ -97,5 +98,35 @@ describe("embeddings helper", () => {
     expect(literal.startsWith("[")).toBe(true);
     expect(literal.endsWith("]")).toBe(true);
     expect(literal.slice(1, -1).split(",")).toHaveLength(EMBEDDING_DIMENSIONS);
+  });
+});
+
+describe("policy rule splitting (headings and blank lines)", () => {
+  it("skips Markdown headings and blank lines while preserving exact 1-based line numbers", () => {
+    const doc = [
+      "# Discounts Policy",
+      "",
+      "## Standard Orders",
+      "1. Reps may approve up to 8 percent off.",
+      "",
+      "2. Managers approve up to 12 percent off.",
+      "### Notes",
+      "- Clearance items are excluded.",
+    ].join("\n");
+
+    const parsed = splitPolicyIntoRules(doc);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.rules).toEqual([
+        { line: 4, content: "Reps may approve up to 8 percent off." },
+        { line: 6, content: "Managers approve up to 12 percent off." },
+        { line: 8, content: "Clearance items are excluded." },
+      ]);
+    }
+  });
+
+  it("rejects documents that contain only headings and blank lines", () => {
+    const parsed = splitPolicyIntoRules("# Just a Heading\n\n## Another Heading\n");
+    expect(parsed.ok).toBe(false);
   });
 });
