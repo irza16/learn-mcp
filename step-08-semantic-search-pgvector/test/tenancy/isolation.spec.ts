@@ -511,6 +511,8 @@ function describeDirectionalIsolation(
         ["list_company_members", { ...poison }],
         ["list_my_companies", { ...poison }],
         ["get_company_settings", { ...poison }],
+        ["search_sales_policy", { question: "discount limit", ...poison }],
+        ["find_products", { query: "cold storage crate", ...poison }],
         [
           "create_order",
           {

@@ -11,9 +11,19 @@ import { MCP_RESOURCE_URL, AUTH_ISSUER_URL, AUTH_ORIGIN } from "./auth-urls";
 import { createWorkerAuth } from "./auth";
 import { companyPickerPage, consentPage, invitationPage, signInPage } from "./auth-pages";
 import { forTenant } from "./db/client";
+import { embedOne, formatVectorLiteral } from "./embeddings";
 import { hasRole, resolveTenant, tenantFromAuthInfo, tenantKey } from "./tenant";
 import { decodeOrderCursor, encodeOrderCursor } from "./order-cursor";
 import { createOrderQueries } from "./order-queries";
+import {
+  findProductsSql,
+  getPolicySimilarityThreshold,
+  searchSalesPolicySql,
+  shapePolicySearchResult,
+  shapeProductSearchResult,
+  type PolicyPassageRow,
+  type ProductMatchRow,
+} from "./retrieval";
 import {
   businessQueries,
   businessQuestions,
@@ -279,6 +289,56 @@ const compareDesignsOutputSchema = z.object({
     flat: queryRowsSchema,
     normalized: queryRowsSchema,
     anomaly: z.string(),
+  })),
+});
+
+const searchSalesPolicyInputSchema = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(2)
+    .max(500)
+    .describe("The sales policy question in your own words."),
+}).strict();
+
+const searchSalesPolicyOutputSchema = z.object({
+  abstained: z.boolean(),
+  threshold: z.number(),
+  message: z.string(),
+  passages: z.array(z.object({
+    document: z.string(),
+    title: z.string(),
+    line: z.number().int().positive(),
+    content: z.string(),
+    similarity: z.number(),
+  })),
+});
+
+const findProductsInputSchema = z.object({
+  query: z
+    .string()
+    .trim()
+    .min(2)
+    .max(500)
+    .describe("Describe the product need or use case in your own words."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .default(5)
+    .describe("Maximum number of matching products to return (1 to 10)."),
+}).strict();
+
+const findProductsOutputSchema = z.object({
+  message: z.string(),
+  products: z.array(z.object({
+    product_id: z.string(),
+    name: z.string(),
+    category_name: z.string(),
+    unit_price: z.string(),
+    description: z.string().nullable(),
+    similarity: z.number(),
   })),
 });
 
@@ -1319,6 +1379,109 @@ function createServer(context: McpRequestContext) {
           });
           return {
             content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "search_sales_policy",
+    {
+      title: "Search sales policies",
+      description:
+        "Search the signed-in company's sales policies (discounts, returns, credit terms) by meaning. Always cite the document and line number of every passage you use (for example, discounts.md line 1). If abstained is true, tell the user plainly that the company's sales policies do not cover the question and do not invent a rule. The company is determined from your authenticated account; do not provide an organization ID.",
+      inputSchema: searchSalesPolicyInputSchema,
+      outputSchema: searchSalesPolicyOutputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question }) =>
+      safely(
+        "Could not search the company's sales policies.",
+        async () => {
+          const vector = await embedOne(question, env);
+          const vectorLiteral = formatVectorLiteral(vector);
+          const threshold = getPolicySimilarityThreshold(env);
+
+          const result = await forTenant(tenant, (client) =>
+            client.query<PolicyPassageRow>(searchSalesPolicySql, [
+              tenant.orgId,
+              vectorLiteral,
+            ]),
+          );
+
+          const output = searchSalesPolicyOutputSchema.parse(
+            shapePolicySearchResult(result.rows, threshold),
+          );
+          const summary = output.abstained
+            ? output.message
+            : [
+                output.message,
+                ...output.passages.map(
+                  (p) =>
+                    `[${p.document} line ${p.line}] (similarity ${p.similarity}): ${p.content}`,
+                ),
+              ].join("\n");
+
+          return {
+            content: [{ type: "text", text: summary }],
+            structuredContent: output,
+          };
+        },
+      ),
+  );
+
+  server.registerTool(
+    "find_products",
+    {
+      title: "Find products by meaning",
+      description:
+        "Find products in the signed-in company's catalog by meaning from their descriptions (for example, 'something for keeping vaccines cold'). Always cite the product name, product_id, and description for every product you recommend. The company is determined from your authenticated account; do not provide an organization ID.",
+      inputSchema: findProductsInputSchema,
+      outputSchema: findProductsOutputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ query, limit }) =>
+      safely(
+        "Could not search the company's product catalog.",
+        async () => {
+          const vector = await embedOne(query, env);
+          const vectorLiteral = formatVectorLiteral(vector);
+
+          const result = await forTenant(tenant, (client) =>
+            client.query<ProductMatchRow>(findProductsSql, [
+              tenant.orgId,
+              vectorLiteral,
+              limit,
+            ]),
+          );
+
+          const output = findProductsOutputSchema.parse(
+            shapeProductSearchResult(result.rows),
+          );
+          const summary =
+            output.products.length === 0
+              ? output.message
+              : [
+                  output.message,
+                  ...output.products.map(
+                    (p) =>
+                      `- ${p.name} (${p.product_id}, ${p.category_name}, $${p.unit_price}, similarity ${p.similarity}): ${p.description ?? ""}`,
+                  ),
+                ].join("\n");
+
+          return {
+            content: [{ type: "text", text: summary }],
             structuredContent: output,
           };
         },

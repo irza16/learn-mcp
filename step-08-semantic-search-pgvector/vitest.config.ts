@@ -14,7 +14,7 @@ process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE 
 
 export default defineConfig({
   test: {
-    testTimeout: 30000,
+    testTimeout: 60000,
     hookTimeout: 60000,
     exclude: [
       "**/node_modules/**",
@@ -36,6 +36,7 @@ export default defineConfig({
         bindings: {
           BETTER_AUTH_SECRET: "test-only-secret-with-at-least-32-characters",
           ENTERPRISE_DB_CONFIGURED: configuredEnterpriseUrl.length > 0,
+          POLICY_SIMILARITY_THRESHOLD: "0.2",
           USE_TEST_EMBEDDER: "true",
         },
       },

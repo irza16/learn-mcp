@@ -282,6 +282,8 @@ describe("sales data tools", () => {
         "list_orders",
         "get_sales_summary",
         "create_order",
+        "search_sales_policy",
+        "find_products",
       ]),
     );
     const names = tools?.map(({ name }) => name) ?? [];
@@ -294,6 +296,8 @@ describe("sales data tools", () => {
       "compare_designs",
       "list_orders",
       "get_sales_summary",
+      "search_sales_policy",
+      "find_products",
     ];
     for (const tool of tools ?? []) {
       if (readOnlyTools.includes(tool.name)) {
