@@ -3,7 +3,7 @@ import { bindings, defineConfig } from "cf/config";
 export default defineConfig({
 	worker: {
 		name: "learn-mcp-step-08",
-		compatibilityDate: "2026-12-22",
+		compatibilityDate: "2026-12-15",
 		entrypoint: "src/index.ts",
 		env: {
 			AUTH_ORIGIN: bindings.text("https://learn-mcp-step-08.iz1.workers.dev"),

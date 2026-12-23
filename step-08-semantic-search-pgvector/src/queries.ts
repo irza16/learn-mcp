@@ -331,6 +331,7 @@ export const schemaDescriptionSql = `
          ), '[]'::jsonb) AS foreign_keys
   FROM information_schema.columns AS columns
   WHERE columns.table_schema = 'sales'
+    AND columns.column_name <> 'description_embedding'
   GROUP BY columns.table_schema, columns.table_name
   ORDER BY columns.table_name
 `;

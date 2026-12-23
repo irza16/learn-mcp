@@ -323,6 +323,12 @@ describe("sales data tools", () => {
     ]);
     expect(tables?.every(({ columns, primary_key }) => columns.length > 0 && primary_key.length > 0)).toBe(true);
     expect(tables?.find(({ table_name }) => table_name === "order_items")?.foreign_keys.length).toBe(2);
+    const productColumns = (
+      tables?.find(({ table_name }) => table_name === "products")?.columns ?? []
+    ) as { name: string }[];
+    const productColumnNames = productColumns.map(({ name }) => name);
+    expect(productColumnNames).toContain("description");
+    expect(productColumnNames).not.toContain("description_embedding");
   });
 
   it("enables forced tenant policies on every business table", async () => {
