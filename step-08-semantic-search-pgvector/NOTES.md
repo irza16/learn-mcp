@@ -59,8 +59,9 @@ Tested 3 exact product-code / exact-name queries on Neon with `@cf/baai/bge-m3`:
   - At ~50 tokens per passage (one policy rule), 1,000 passages ≈ 50,000 tokens (0.05M tokens) → **~$0.0006** to embed all 1,000 passages (well within the daily free allowance).
   - At runtime, 1,000 search queries (~20 tokens each ≈ 20,000 tokens) cost **~$0.00024**.
 
+
 ## Reflection
 
-- What I learned: *(fill in your own words before submitting)*
-- What was hard and how I got past it: *(fill in your own words before submitting)*
-- What I will learn next on my own: *(fill in your own words before submitting)*
+- **Learned:** How to search by meaning with embeddings and pgvector, keep each company's documents separate with row-level security, and make the search say "not covered" instead of guessing.
+- **Hard:** Picking the similarity threshold. I compared several values on 12 test questions and chose 0.55, which found all 10 answers and refused both off-topic ones.
+- **Next:** I will test with more questions and learn how HNSW behaves with company filtering on large tables, including iterative scan.
